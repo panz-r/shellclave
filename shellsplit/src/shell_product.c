@@ -6,6 +6,9 @@ static bool atom_byte(unsigned char byte) {
 }
 static bool decimal_part(const char *word, unsigned n, unsigned *pos,
                          int32_t *value) {
+  bool negative = *pos < n && word[*pos] == '-';
+  if (negative || (*pos < n && word[*pos] == '+'))
+    ++*pos;
   unsigned at = *pos;
   int32_t x = 0;
   while (*pos < n && shell_ascii_digit((unsigned char)word[*pos])) {
@@ -15,7 +18,7 @@ static bool decimal_part(const char *word, unsigned n, unsigned *pos,
   }
   if (at == *pos || (*pos - at > 1 && word[at] == '0'))
     return false;
-  *value = x;
+  *value = negative ? -x : x;
   return true;
 }
 static shell_dep_error_t sequence(const char *word, shell_product_atom_t *atoms,
@@ -27,10 +30,25 @@ static shell_dep_error_t sequence(const char *word, shell_product_atom_t *atoms,
       memcmp(word + at, "..", 2))
     return SHELL_DEP_EUNMODELED;
   at += 2u;
-  if (!decimal_part(word, end, &at, &to) || at != end)
+  if (!decimal_part(word, end, &at, &to))
     return SHELL_DEP_EUNMODELED;
-  int32_t delta = from <= to ? 1 : -1;
-  unsigned count = (unsigned)(from <= to ? to - from : from - to) + 1u;
+  int32_t step = 1;
+  if (at < end) {
+    if (end - at < 3u || memcmp(word + at, "..", 2))
+      return SHELL_DEP_EUNMODELED;
+    at += 2u;
+    if (!decimal_part(word, end, &at, &step) || at != end)
+      return SHELL_DEP_EUNMODELED;
+    if (step < 0)
+      step = -step;
+    if (!step)
+      step = 1;
+  }
+  /* Endpoints and step have at most nine digits; the largest
+   * difference and each used j*delta fit in int32_t. */
+  int32_t delta = from <= to ? step : -step;
+  unsigned count =
+      (unsigned)(from <= to ? to - from : from - to) / (unsigned)step + 1u;
   if (count > SHELL_PRODUCT_SPANS - head)
     return SHELL_DEP_ETRUNC;
   for (unsigned j = 0; j < count; ++j)
@@ -45,8 +63,9 @@ static shell_dep_error_t sequence(const char *word, shell_product_atom_t *atoms,
 static unsigned atom_size(shell_product_atom_t a) {
   if (!a.generated)
     return a.length;
-  unsigned width = 1;
-  for (unsigned x = (unsigned)a.number; x >= 10; x /= 10)
+  unsigned width = a.number < 0 ? 2u : 1u;
+  for (unsigned x = (unsigned)(a.number < 0 ? -a.number : a.number); x >= 10;
+       x /= 10)
     ++width;
   return width;
 }
@@ -55,8 +74,10 @@ static unsigned emit_atom(const char *word, shell_product_atom_t a, char *out) {
   if (!a.generated)
     memcpy(out, word + a.start, width);
   else {
-    unsigned x = (unsigned)a.number;
-    for (unsigned i = width; i; --i) {
+    unsigned x = (unsigned)(a.number < 0 ? -a.number : a.number);
+    if (a.number < 0)
+      *out = '-';
+    for (unsigned i = width; i > (unsigned)(a.number < 0); --i) {
       out[i - 1u] = (char)('0' + x % 10);
       x /= 10;
     }

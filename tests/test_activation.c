@@ -30663,7 +30663,32 @@ numeric_axes_emit_canonical_values_and_keep_expression_ownership(void) {
   CHECK(shell_product_plan("{1..3}", 6, &p) == SHELL_DEP_EUNMODELED);
 }
 
+static void signed_range_steps_include_only_reachable_endpoints(void) {
+  char bank[4096] = "show {-3..4..-2} {5..-1..3}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(5, 11), FIELD(17, 10)};
+  shell_product_t records[2];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 2, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_OK);
+  CHECK(seen.fields[0] == 7 && !memcmp(bank + n, "-3-11352-1", 10));
+  shell_product_t huge;
+  char text[32] = "{-999999999..999999999}";
+  shell_source_span_t word = FIELD(0, strlen(text));
+  shell_product_table_t guard;
+  CHECK(shell_product_prepare(text, word.length, sizeof text, &word, 1, &huge,
+                              &guard) == SHELL_DEP_ETRUNC);
+}
+
 int main(void) {
+  signed_range_steps_include_only_reachable_endpoints();
   numeric_axes_emit_canonical_values_and_keep_expression_ownership();
   record_must_not_borrow_the_next_products_first_field();
   same_bytes_cannot_fill_a_missing_product_rank();
