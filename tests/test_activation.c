@@ -25560,7 +25560,34 @@ root_location_obligation_sees_early_replacement_and_no_later_restoration(void) {
   st_policy_free(p);
 }
 
+static void a_worker_cannot_visit_its_siblings_workspace_then_return(void) {
+  const char *s = "f(){ cd /two; cd /one; }; f & wait/work";
+  unsigned n = 34;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  loc.change = nav_answer;
+  st_policy_t *p = shape("clean *");
+  sg_act_form_t f = {.shape = p, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  e.fixed_jobs = true;
+  sg_act_workspace_t room = {.launch =
+                                 FIELD((unsigned)(strstr(s, "f &") - s), 1),
+                             .root = {"/one", 4}};
+  rule.workspace_changes = true;
+  rule.workspaces = &room;
+  rule.workspace_count = 1;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_DIRECTORY && got.site.start == 5 &&
+        got.report.cwd.start == n);
+  rule.workspace_count = 0;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  a_worker_cannot_visit_its_siblings_workspace_then_return();
   root_location_obligation_sees_early_replacement_and_no_later_restoration();
   directory_boundary_detects_temporary_escape_and_ignores_failed_cd();
   directory_restore_is_per_activation_not_per_definition();
