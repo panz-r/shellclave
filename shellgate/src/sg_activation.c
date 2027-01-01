@@ -196,7 +196,8 @@ typedef struct {
     shell_source_span_t key;
   } credit[ACT_JOBS + SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1 + ACT_CHILDREN];
   struct {
-    unsigned events, credit, last;
+    unsigned events, credit, last, failed;
+    unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
@@ -1875,6 +1876,10 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         if (!ok)
           frame_note(a, owner, SG_ACT_FRAME_KEY, f.raw);
       }
+      if (f.raw && !a->frames[d].failed) {
+        a->frames[d].failed = r->ordinal + 1u;
+        a->frames[d].first_error = f.raw;
+      }
       a->frames[d].last = r->ordinal + 1u;
       unsigned n = ++a->frames[d].events;
       if (contract->bound_events && n > contract->maximum_events)
@@ -2213,6 +2218,12 @@ static shell_dep_error_t close_call(void *opaque, const char *source,
   if (selected_frame(frame, call) &&
       a->frames[call->depth].credit < frame->minimum_events)
     frame_note(a, call, SG_ACT_FRAME_EVENTS, completion.byte);
+  if (selected_frame(frame, call) && frame->no_mask && !completion.byte &&
+      a->frames[call->depth].failed && a->result.finding == SG_ACT_CLEAR) {
+    a->result.other_ordinal = a->frames[call->depth].failed - 1u;
+    a->result.prior_status = a->frames[call->depth].first_error;
+    frame_note(a, call, SG_ACT_FRAME_MASKED, 0);
+  }
   if (selected_frame(frame, call) && frame->forward_last) {
     unsigned wanted = a->frames[call->depth].last;
     if (!wanted || wanted != completion.forwarded ||
