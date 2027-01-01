@@ -6312,6 +6312,12 @@ static shell_dep_error_t audit_position(void *opaque, const act_position_t *v) {
         return st;
     }
   }
+  if (q->checkpoint && !v->raw) {
+    shell_dep_error_t st = frame_vector(a, a->bank, v->call, v->after,
+                                        q->checkpoint, SG_ACT_FRAME_CHECKPOINT);
+    if (st)
+      return st;
+  }
   if (q->immutable && (v->replace || (!v->raw && v->amount)))
     frame_note(a, v->call, SG_ACT_FRAME_MUTATED, v->raw);
   return SHELL_DEP_OK;
