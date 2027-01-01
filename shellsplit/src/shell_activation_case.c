@@ -212,6 +212,16 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
       ++at;
       continue;
     }
+    if (s[at] == 92) {
+      if (++at == end || s[at] == '\n' || (unsigned char)s[at] >= 128)
+        return SHELL_DEP_EUNMODELED;
+      bool keep =
+          quoted && s[at] != 92 && s[at] != 96 && s[at] != '$' && s[at] != '"';
+      w.bytes = (shell_source_span_t){at - (unsigned)keep, 1u + (unsigned)keep};
+      p->words[p->used++] = w;
+      ++at;
+      continue;
+    }
     if (!quoted) {
       if (s[at] == 39) {
         unsigned begin = ++at;
@@ -300,8 +310,8 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
         return SHELL_DEP_EUNMODELED;
     } else {
       unsigned start = at;
-      while (at < end && s[at] != '$' && s[at] != '"') {
-        if (s[at] == 92 || s[at] == 96)
+      while (at < end && s[at] != '$' && s[at] != '"' && s[at] != 92) {
+        if (s[at] == 96)
           return SHELL_DEP_EUNMODELED;
         ++at;
       }

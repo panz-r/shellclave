@@ -32000,7 +32000,20 @@ static void case_adjacent_fragments(void) {
   CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
 }
 
+static void case_protected_escapes(void) {
+  const char *s =
+      "x=ok; case \"$x:\\$x:\\*\"\\? in 'ok:$x:\\*?') hit ;; *) miss ;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
+}
+
 int main(void) {
+  case_protected_escapes();
   case_adjacent_fragments();
   case_modification_domain();
   case_replacement_components();
