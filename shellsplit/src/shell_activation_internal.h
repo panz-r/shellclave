@@ -239,7 +239,7 @@ typedef struct {
   shell_dep_error_t (*on_open)(void *, const shell_act_open_t *, bool);
   /* Successful submissions and completed wait boundaries. Tokens are
    * one-based, retired bits index token-1. No join on blocked wait. */
-  void (*on_fork)(void *, unsigned);
+  void (*on_fork)(void *, unsigned, shell_source_span_t, unsigned);
   void (*on_join)(void *, uint32_t);
   void *observer; /* Borrowed setup consumer state when on_open is set. */
   act_redir_t redirect[ACT_WORDS];

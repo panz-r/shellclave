@@ -2000,8 +2000,14 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
     a->result.state = (old & ~x->failure_clear) | x->failure_set;
   return service_check(a, r);
 }
-static void fork_clock(void *opaque, unsigned token) {
+static void fork_clock(void *opaque, unsigned token, shell_source_span_t site,
+                       unsigned ordinal) {
   audit_t *a = opaque;
+  a->clock += a->rule->window->submission;
+  if (a->clock > a->result.elapsed)
+    a->result.elapsed = a->clock;
+  if (a->clock > a->rule->window->limit)
+    note(a, SG_ACT_WINDOW, site, ordinal);
   a->finish[token - 1u] = a->clock;
 }
 static void join_clock(void *opaque, uint32_t retired) {

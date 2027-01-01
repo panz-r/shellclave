@@ -434,7 +434,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       if (p->on_fork)
-        p->on_fork(m->context, token);
+        p->on_fork(m->context, token, op->site, m->report.requests);
       act_completion_t child = current;
       unsigned parent_mode = m->mode, parent_options = m->options;
       shell_source_span_t parent_path = m->path;

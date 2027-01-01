@@ -261,6 +261,8 @@ typedef struct {
   /* Sum request durations even when they overlap. */
   bool bound_work;
   uint64_t work_limit;
+  /* Serialize this overhead before each ordinary worker starts. */
+  uint32_t submission;
 } sg_act_window_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.
