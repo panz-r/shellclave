@@ -89,6 +89,7 @@ enum {
 };
 typedef enum {
   ACT_REQUEST,
+  ACT_PIPELINE,
   ACT_INCLUDE,
   ACT_PATH,
   ACT_LOCAL_PATH,
@@ -626,4 +627,7 @@ typedef struct {
   bool negated, pipefail, masked;
 } act_pipe_run_t;
 void act_pipe_finish(act_pipe_run_t *run) SHELL_NONNULL(1);
+
+shell_dep_error_t act_pipe_shape(const act_program_t *p, unsigned begin,
+                                 unsigned end) SHELL_NONNULL(1);
 #endif

@@ -8712,7 +8712,24 @@ static void pipe_outcome_keeps_raw_and_exposed_status(void) {
   CHECK(!p.masked && !p.failures && p.exposed == 1);
 }
 
+static void pipeline_shape_must_have_only_independent_leaves(void) {
+  act_program_t p = {.count = 3};
+  p.ops[0].kind = ACT_PIPELINE;
+  p.ops[0].end = 3;
+  p.ops[1].kind = ACT_FIXED;
+  p.ops[2].kind = ACT_REQUEST;
+  CHECK(act_pipe_shape(&p, 1, 3) == SHELL_DEP_OK);
+  p.ops[2].kind = ACT_CALL;
+  CHECK(act_pipe_shape(&p, 1, 3) == SHELL_DEP_EUNMODELED);
+  p.ops[2].kind = ACT_REQUEST;
+  p.ops[2].background = true;
+  CHECK(act_pipe_shape(&p, 1, 3) == SHELL_DEP_EUNMODELED);
+  CHECK(act_pipe_shape(&p, 1, 2) == SHELL_DEP_EUNMODELED);
+  CHECK(act_pipe_shape(&p, 1, 10) == SHELL_DEP_ETRUNC);
+}
+
 int main(void) {
+  pipeline_shape_must_have_only_independent_leaves();
   pipe_outcome_keeps_raw_and_exposed_status();
   pipe_alias_masks_follow_live_copies();
   each_link_has_two_ends_and_one_connection();

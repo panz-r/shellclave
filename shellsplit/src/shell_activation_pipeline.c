@@ -45,4 +45,18 @@ void act_pipe_finish(act_pipe_run_t *run) {
   run->exposed = run->negated ? (unsigned char)!run->raw : run->raw;
   run->masked = run->failures && !run->exposed;
 }
+shell_dep_error_t act_pipe_shape(const act_program_t *p, unsigned begin,
+                                 unsigned end) {
+  if (end - begin < 2)
+    return SHELL_DEP_EUNMODELED;
+  if (end - begin > SHELL_ACT_STAGES)
+    return SHELL_DEP_ETRUNC;
+  for (unsigned i = begin; i < end; i++) {
+    const act_op_t *op = p->ops + i;
+    if ((op->kind != ACT_REQUEST && op->kind != ACT_FIXED) || op->negated ||
+        op->background || op->end || op->incoming != ACT_ALWAYS)
+      return SHELL_DEP_EUNMODELED;
+  }
+  return SHELL_DEP_OK;
+}
 /* Pipeline lowering. */
