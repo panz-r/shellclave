@@ -28,9 +28,13 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
       return e == ST_ERR_LIMIT ? SHELL_DEP_ETRUNC : SHELL_DEP_EUNMODELED;
     if (!matches)
       continue;
-    if (f->key > request->args.count ||
+    if ((!f->writes_known && f->write_fields) ||
+        ((uint32_t)f->write_fields >> request->args.count) ||
+        f->key > request->args.count ||
         (selected &&
-         (f->role != selected->role || f->key != selected->key ||
+         (f->writes_known != selected->writes_known ||
+          f->write_fields != selected->write_fields ||
+          f->role != selected->role || f->key != selected->key ||
           f->raw != selected->raw || f->alternative != selected->alternative ||
           (f->alternative && f->other != selected->other))))
       return SHELL_DEP_EUNMODELED;
@@ -39,6 +43,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
   sg_act_selection_t found = {.role = selected->role,
+                              .writes_known = selected->writes_known,
+                              .write_fields = selected->write_fields,
                               .raw = selected->raw,
                               .alternative = selected->alternative &&
                                              selected->raw != selected->other,

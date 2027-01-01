@@ -1933,7 +1933,29 @@ static void unjoined_is_distinct_from_blocked(void) {
   st_policy_free(p);
 }
 
+static void actual_write_slots_must_exist_and_agree(void) {
+  st_policy_t *p = shape("compile * *");
+  sg_act_form_t forms[] = {
+      {.shape = p, .writes_known = true, .write_fields = 2},
+      {.shape = p, .writes_known = true, .write_fields = 2}};
+  shell_source_span_t fields[] = {FIELD(8, 1), FIELD(10, 1)};
+  shell_act_request_t r = {
+      .source = "compile a b", .command = FIELD(0, 7), .args = {fields, 2}};
+  sg_act_selection_t selection;
+  CHECK(sg_act_select(&r, forms, 2, &selection) == SHELL_DEP_OK &&
+        selection.writes_known && selection.write_fields == 2);
+  forms[1].write_fields = 1;
+  CHECK(sg_act_select(&r, forms, 2, &selection) == SHELL_DEP_EUNMODELED);
+  forms[0].write_fields = 4;
+  CHECK(sg_act_select(&r, forms, 1, &selection) == SHELL_DEP_EUNMODELED);
+  forms[0].write_fields = 0;
+  CHECK(sg_act_select(&r, forms, 1, &selection) == SHELL_DEP_OK &&
+        selection.writes_known);
+  st_policy_free(p);
+}
+
 int main(void) {
+  actual_write_slots_must_exist_and_agree();
   unjoined_is_distinct_from_blocked();
   forced_wait_uses_the_same_ownership_boundary();
   fixed_writer_replacement_retires_only_the_destination();

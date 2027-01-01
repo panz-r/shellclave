@@ -32,6 +32,11 @@ typedef struct {
    * query refuses a genuine alternative; use sg_act_paths for all. */
   bool alternative;
   unsigned char other;
+  /* Bit i denotes actual data argument i+1. A known empty write set
+   * is an explicit declaration, not the absence of a description.
+   * For a worker proof every reached form needs complete evidence. */
+  bool writes_known;
+  uint16_t write_fields;
 } sg_act_form_t;
 typedef struct {
   sg_act_role_t role;
@@ -39,6 +44,8 @@ typedef struct {
   bool keyed, alternative;
   unsigned char other;
   shell_source_span_t key;
+  bool writes_known;
+  uint16_t write_fields;
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
