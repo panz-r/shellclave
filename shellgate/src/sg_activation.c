@@ -5281,6 +5281,7 @@ static void close_arm(void *opaque, const shell_act_case_t *v, unsigned ordinal,
                         n, credit, (unsigned)end.reason, end.byte};
     a->trace->error = sg_trace_put(a->trace, 57, stamp, sizeof stamp);
   }
+  ++a->result.selected_arms;
   ++a->visited[id];
   if (failed && end.forwarded != failed) {
     note(a, SG_ACT_ARM_MASKED, v->arm, ordinal);
@@ -6271,6 +6272,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   uint64_t may_attempt_ranks = 0, must_attempt_ranks = UINT64_MAX,
            may_claim_ranks = 0, must_claim_ranks = UINT64_MAX,
            may_retire_ranks = 0, must_retire_ranks = UINT64_MAX;
+  unsigned min_handlers = UINT32_MAX, max_handlers = 0,
+           min_selected_arms = UINT32_MAX, max_selected_arms = 0,
+           min_peak_results = UINT32_MAX, max_peak_results = 0;
   unsigned min_peak_ranks = UINT32_MAX, max_peak_ranks = 0;
   unsigned min_hits = UINT32_MAX, max_hits = 0, min_settled = UINT32_MAX,
            max_settled = 0, min_unsettled_hits = UINT32_MAX,
@@ -6462,6 +6466,18 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     must_claim_ranks &= a.result.claimed_ranks;
     may_retire_ranks |= a.result.retired_ranks;
     must_retire_ranks &= a.result.retired_ranks;
+    if (a.result.handlers < min_handlers)
+      min_handlers = a.result.handlers;
+    if (a.result.handlers > max_handlers)
+      max_handlers = a.result.handlers;
+    if (a.result.selected_arms < min_selected_arms)
+      min_selected_arms = a.result.selected_arms;
+    if (a.result.selected_arms > max_selected_arms)
+      max_selected_arms = a.result.selected_arms;
+    if (a.result.peak_results < min_peak_results)
+      min_peak_results = a.result.peak_results;
+    if (a.result.peak_results > max_peak_results)
+      max_peak_results = a.result.peak_results;
     if (a.result.peak_ranks < min_peak_ranks)
       min_peak_ranks = a.result.peak_ranks;
     if (a.result.peak_ranks > max_peak_ranks)
@@ -6610,6 +6626,12 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       result.must_claim_ranks = must_claim_ranks;
       result.may_retire_ranks = may_retire_ranks;
       result.must_retire_ranks = must_retire_ranks;
+      result.min_handlers = min_handlers;
+      result.max_handlers = max_handlers;
+      result.min_selected_arms = min_selected_arms;
+      result.max_selected_arms = max_selected_arms;
+      result.min_peak_results = min_peak_results;
+      result.max_peak_results = max_peak_results;
       result.min_peak_ranks = min_peak_ranks;
       result.max_peak_ranks = max_peak_ranks;
       result.must_skip = must_skip;

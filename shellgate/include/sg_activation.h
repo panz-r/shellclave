@@ -2361,6 +2361,7 @@ typedef struct {
   sg_act_finding_t finding;
   unsigned
       handlers; /* Number of eligible direct and delegated handler events. */
+  unsigned selected_arms; /* Completed visits selected by rule.arms. */
   unsigned pending_results, peak_results; /* Demanded family only. */
   unsigned dispatch_id; /* Zero for a handler outside a selected dispatch. */
   unsigned char prior_status; /* SG_ACT_FLOW_STATUS, with other_ordinal. */
@@ -2522,6 +2523,10 @@ typedef struct {
    * values. Only valid for a complete alternative domain. */
   uint64_t may_attempt_ranks, must_attempt_ranks, may_claim_ranks,
       must_claim_ranks, may_retire_ranks, must_retire_ranks;
+  /* Independent extrema across completed route enumeration, not
+   * evidence that the high bounds occur together on a single path. */
+  unsigned min_handlers, max_handlers, min_selected_arms, max_selected_arms,
+      min_peak_results, max_peak_results;
   unsigned min_peak_ranks, max_peak_ranks;
   uint64_t may_render, must_render, may_skip, must_skip;
   uint64_t may_read, must_read; /* Physical queue rows, only when complete. */
