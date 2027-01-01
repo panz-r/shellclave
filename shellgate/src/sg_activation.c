@@ -4633,6 +4633,8 @@ bool sg_act_path_resolve(const shell_act_request_t *r, unsigned index,
                          sg_effect_operand_bytes_t cwd, sg_act_path_t *out) {
   if (index >= r->args.count)
     return false;
+  if (r->cwd.length)
+    cwd = (sg_effect_operand_bytes_t){r->source + r->cwd.start, r->cwd.length};
   shell_source_span_t field = r->args.fields[index];
   const char *path = r->source + field.start;
   if (!field.length || field.length > SG_EFFECT_MAX_PATH)

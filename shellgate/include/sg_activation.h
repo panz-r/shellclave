@@ -1495,7 +1495,9 @@ typedef struct {
    * effects even on raw failure. With IO, includes attempted worker file
    * outputs before dispatch. No physical alias or symlink proof. */
   bool disjoint_outputs;
-  sg_effect_operand_bytes_t cwd;
+  sg_effect_operand_bytes_t
+      cwd; /* Fallback only when the direct launch has no certified location.
+              Helpers retain their own directory contract. */
   /* Demand a unique matching grant for each worker write. Targets must
    * be strict lexical descendants; this does not prove runtime containment
    * or govern unmodeled reads. Borrow workspaces through the query.

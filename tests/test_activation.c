@@ -25112,7 +25112,33 @@ entry_directory_overrides_static_search_base_only_for_this_analysis(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void relative_operands_do_not_inherit_the_wrong_static_grant(void) {
+  const char *s = "plan input output/work";
+  unsigned n = 17;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  sg_act_grant_t grant = {.root = {"/old", 4},
+                          .operations = SG_ACT_READ | SG_ACT_WRITE};
+  sg_act_access_t access = {.reads = 1};
+  st_policy_t *p = shape("plan * *");
+  sg_act_form_t f = {
+      .shape = p, .access = &access, .writes_known = true, .write_fields = 2};
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .cwd = {"/old", 4},
+                        .check_access = true,
+                        .grants = &grant,
+                        .grant_count = 1};
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_ACCESS);
+  grant.root = (sg_effect_operand_bytes_t){"/work", 5};
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  relative_operands_do_not_inherit_the_wrong_static_grant();
   entry_directory_overrides_static_search_base_only_for_this_analysis();
   fallback_success_cannot_erase_a_failed_image_attempt();
   only_successful_replacements_branch_over_program_statuses();
