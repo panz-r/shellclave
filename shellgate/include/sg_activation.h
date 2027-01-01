@@ -301,6 +301,8 @@ typedef struct {
       inherited; /* Optional union with path. Bit i selects inherited fd i. */
   bool append_only; /* Demand append mode on every selected event. */
   bool shared_open; /* Compare open identities, never backing objects. */
+  bool count_events;
+  unsigned events; /* Exact call count at route exit. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */
@@ -1244,6 +1246,7 @@ typedef enum {
   SG_ACT_RECEIPT_ORIGIN,
   SG_ACT_STREAM_MODE,
   SG_ACT_STREAM_REOPEN,
+  SG_ACT_STREAM_COUNT,
   SG_ACT_TRANSCRIPT,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,
@@ -1399,6 +1402,7 @@ typedef struct {
   shell_source_span_t
       write_name;         /* Resolved destination at first output violation. */
   unsigned stream_origin; /* First selected open when shared_open. */
+  unsigned emissions;     /* Selected calls, including zero bytes. */
   uint64_t emitted;       /* Selected byte count. */
   uint64_t consumed;      /* External bytes across direct declared demands. */
   unsigned peak_rows;     /* Maximum outstanding rows with bound_window. */
