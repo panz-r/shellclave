@@ -1371,17 +1371,28 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
           v->patterns[j] | sg_act_classes(a->rule->data, scan.values[j]);
       data_code(a, r, spec, j + 1, scan.values[j], tags);
     }
-    if (spec->roles->code_position) {
-      unsigned pos = 0;
+    if (spec->roles->code_position || spec->roles->one_code) {
+      unsigned pos = 0, selected = 0, segment = 1;
       for (unsigned j = 0; j <= r->args.count; j++) {
         if (j == r->args.count || (scan.segments & (1u << j))) {
           if (pos < spec->roles->code_position)
             return SHELL_DEP_EUNMODELED;
-          pos = 0;
+          if (spec->roles->one_code && selected != 1 &&
+              a->result.finding == SG_ACT_CLEAR) {
+            note(a, SG_ACT_DATA_ARITY, r->site, r->ordinal);
+            a->result.segment = segment;
+          }
+          ++segment;
+          pos = selected = 0;
           continue;
         }
-        if ((scan.operands & (1u << j)) && ++pos == spec->roles->code_position)
+        if (scan.code & (1u << j))
+          ++selected;
+        if ((scan.operands & (1u << j)) &&
+            ++pos == spec->roles->code_position) {
+          ++selected;
           data_code(a, r, spec, j + 1, r->args.fields[j], v->fields[j]);
+        }
       }
     }
     for (unsigned bits = scan.operands & ~scan.guarded; bits;

@@ -11507,7 +11507,56 @@ static void trusted_switch_cannot_vouch_for_unmarked_code(void) {
   st_policy_free(p);
 }
 
+static void each_segment_needs_exactly_one_code_source(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  e.extended_loops = true;
+  st_policy_t *p = shape("send * * * * *");
+  sg_act_mark_t mark = {FIELD(2, 3), 1};
+  sg_act_data_t data = {.marks = &mark, .count = 1};
+  sg_act_data_form_t spec = {.deny_argv = 1};
+  sg_act_form_t f = {.shape = p, .data = &spec};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .data = &data};
+  const char *s;
+  sg_act_result_t r;
+  sg_act_values_t values = {0};
+  sg_act_option_t opts[] = {
+      {.word = {"-v", 2}},
+      {.word = {"-c", 2}, .values = &values},
+      {.word = {"--run", 5}, .values = &values, .equals = true}};
+  sg_act_settings_t settings = {
+      .options = opts, .option_count = 3, .stop = {"--", 2}, .cluster = true};
+  f.settings = &settings;
+  spec.deny_argv = 0;
+  sg_act_roles_t roles = {0};
+  spec.roles = &roles;
+  settings.segment = (sg_effect_operand_bytes_t){"next", 4};
+  opts[1].code_value = true;
+  roles.one_code = true;
+  s = "send -c x next -c y";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "send -c x next -v y";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_ARITY && r.segment == 2);
+  s = "send -c x -c y a";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_ARITY && r.segment == 1);
+  s = "send -c next a b c";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  roles.code_position = 1;
+  s = "send -c x a b c";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_ARITY);
+  s = "send a b next c d";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  each_segment_needs_exactly_one_code_source();
   trusted_switch_cannot_vouch_for_unmarked_code();
   partial_or_split_marks_do_not_certify_an_entire_value();
   body_file_is_not_its_argument_label();

@@ -161,6 +161,9 @@ typedef struct {
   unsigned operand_outputs,
       code_outputs; /* Output fd masks for positional
                      * data and consumed code option values, respectively. */
+  bool one_code;    /* Exactly one option-supplied or positional code
+                     * value per transfer segment. Fixed code_fields are separate.
+                     */
   uint64_t deny_control;
 } sg_act_roles_t;
 /* Exact monitored launch names. A present empty export is not
@@ -685,6 +688,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_DATA_ARITY,
   SG_ACT_DATA_TRUST,
   SG_ACT_DATA_BODY,
   SG_ACT_DATA_OUTPUT,
@@ -788,11 +792,12 @@ typedef struct {
       member; /* One-based group and member at a pipeline witness. */
   uint64_t stream_classes;
   unsigned other_member;      /* Peer member at a pipeline conflict. */
-  uint64_t classes;           /* Violating class bits. */
+  uint64_t classes;           /* Forbidden bits or missing trust bits. */
   unsigned data_field;        /* One-based actual field or zero for non-argument
                                  evidence. */
   shell_source_span_t origin; /* Reached value, not its expansion spelling. */
-  unsigned data_name;   /* One-based environment declaration at a witness. */
+  unsigned data_name; /* One-based environment declaration at a witness. */
+  unsigned segment;   /* One-based grammar segment at a code-count violation. */
   unsigned output_keys; /* Only with bound_outputs. */
   unsigned open_serial; /* One-based setup witness; on clobber, identifies the
                            prior open. */
