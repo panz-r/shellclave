@@ -194,7 +194,7 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
   return act_array_install(state, p->source, op->head, &next);
 }
 
-static bool ordinary(const char *s, shell_source_span_t n) {
+bool act_array_name(const char *s, shell_source_span_t n) {
   if (!n.length ||
       (!shell_ascii_alpha((unsigned char)s[n.start]) && s[n.start] != '_'))
     return false;
@@ -226,7 +226,7 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
   bool merge = s[prefix - 2] == '+';
   if (merge)
     --name.length;
-  if (!ordinary(s, name))
+  if (!act_array_name(s, name))
     return SHELL_DEP_EUNMODELED;
   if (p->count == ACT_OPS)
     return SHELL_DEP_ETRUNC;
@@ -302,11 +302,11 @@ static bool subscript(const char *s, shell_source_span_t key, act_word_t *out) {
       out->index = (int)n;
       return true;
     }
-    if (!ordinary(s, key))
+    if (!act_array_name(s, key))
       return false;
   }
   out->fallback = key;
-  if (ordinary(s, key)) {
+  if (act_array_name(s, key)) {
     out->other = ACT_NAMED;
     return true;
   }
@@ -332,7 +332,7 @@ bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
   while (at < end && s[at] != '[')
     ++at;
   shell_source_span_t name = {begin, at - begin};
-  if (ordinary(s, name) && !keys && !count && end - at > 4u &&
+  if (act_array_name(s, name) && !keys && !count && end - at > 4u &&
       !memcmp(s + at, "[@]:", 4)) {
     at += 4u;
     bool relative = false;
@@ -364,7 +364,7 @@ bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
     *out = slice;
     return true;
   }
-  if (ordinary(s, name) && !keys && !count && end - at >= 4u) {
+  if (act_array_name(s, name) && !keys && !count && end - at >= 4u) {
     unsigned close = at + 1u;
     while (close < end && s[close] != ']')
       ++close;
@@ -391,7 +391,7 @@ bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
       return true;
     }
   }
-  if (!ordinary(s, name) || end - at < 3u || s[end - 1] != ']')
+  if (!act_array_name(s, name) || end - at < 3u || s[end - 1] != ']')
     return false;
   if (count) {
     if (end - at != 3u || (s[at + 1] != '@' && s[at + 1] != '*'))
@@ -417,7 +417,7 @@ bool act_array_target(const char *s, shell_source_span_t text,
   while (at < end && s[at] != '[')
     ++at;
   shell_source_span_t name = {text.start, at - text.start};
-  if (end - at < 3u || s[end - 1u] != ']' || !ordinary(s, name))
+  if (end - at < 3u || s[end - 1u] != ']' || !act_array_name(s, name))
     return false;
   act_word_t w = {.role = ACT_ELEMENT, .bytes = name};
   if (!subscript(s, (shell_source_span_t){at + 1u, end - at - 2u}, &w))

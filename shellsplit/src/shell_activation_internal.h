@@ -138,6 +138,7 @@ typedef enum {
   ACT_ARRAY_WRITE,
   ACT_ARRAY_ERASE,
   ACT_ASSIGN,
+  ACT_BATCH,
   ACT_RECORD,
   ACT_CAPTURE_PRINT,
   ACT_CAPTURE_PWD,
@@ -209,6 +210,7 @@ typedef struct {
   bool declare_capture;
   shell_source_span_t capture;
   bool stage_count, stage_reverse;
+  shell_act_batch_plan_t batch;
   shell_record_reader_t reader; /* ACT_RECORD only. */
   unsigned input_fd;
   unsigned stage_index; /* One plus direct PIPESTATUS subscript. */
@@ -950,4 +952,13 @@ static inline SHELL_NONNULL(1, 2) shell_act_match_ref_t
     return (shell_act_match_ref_t){0};
   return act_match_origin(state, (unsigned)word->index + offset);
 }
+
+shell_dep_error_t act_batch_parse(const char *, const act_word_t *, unsigned,
+                                  act_op_t *) SHELL_NONNULL(1, 2, 4);
+shell_dep_error_t act_batch_store(act_jobs_t *, const act_program_t *,
+                                  const act_op_t *, const shell_act_batch_t *)
+    SHELL_NONNULL(1, 2, 3, 4);
+
+/* Exact ordinary array identifiers in a proposed bank span. */
+bool act_array_name(const char *, shell_source_span_t) SHELL_NONNULL(1);
 #endif

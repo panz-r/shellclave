@@ -44,3 +44,48 @@ shell_dep_error_t shell_act_batch(const char *bank, size_t size,
   *out = result;
   return SHELL_DEP_OK;
 }
+
+static bool batch_eq(const char *s, shell_source_span_t x,
+                     const char *literal) {
+  return x.length == strlen(literal) && !memcmp(s + x.start, literal, x.length);
+}
+shell_dep_error_t act_batch_parse(const char *s, const act_word_t *words,
+                                  unsigned count, act_op_t *op) {
+  for (unsigned k = 0; k < count; k++)
+    if (words[k].role != ACT_LITERAL)
+      return SHELL_DEP_EUNMODELED;
+  shell_act_batch_plan_t plan = {.delimiter = '\n'};
+  unsigned pos = 0;
+  if (pos < count && batch_eq(s, words[pos].bytes, "-t")) {
+    plan.trim = true;
+    ++pos;
+  }
+  if (pos < count && batch_eq(s, words[pos].bytes, "--"))
+    ++pos;
+  if (pos + 1u != count || !act_array_name(s, words[pos].bytes))
+    return SHELL_DEP_EUNMODELED;
+  shell_source_span_t name = words[pos].bytes;
+  op->kind = ACT_BATCH;
+  op->batch = plan;
+  op->head = name;
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t act_batch_store(act_jobs_t *state, const act_program_t *p,
+                                  const act_op_t *op,
+                                  const shell_act_batch_t *view) {
+  act_array_t next = {0};
+  unsigned base = p->io->inputs->array_indices.start;
+  for (unsigned j = 0; j < view->count; ++j) {
+    shell_source_span_t key = {base + j + (j > 10 ? j - 10 : 0),
+                               j < 10 ? 1u : 2u};
+    next.cells[j] = (act_cell_t){.number = j,
+                                 .key = key,
+                                 .value = view->values[j],
+                                 .version = state->array_clock + j + 1u};
+  }
+  next.count = view->count;
+  shell_dep_error_t st = act_array_install(state, p->source, op->head, &next);
+  if (!st)
+    state->array_clock += view->count;
+  return st;
+}

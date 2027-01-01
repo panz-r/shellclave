@@ -196,6 +196,11 @@ typedef struct {
   bool known_ifs;
   shell_record_bytes_t ifs;
   /* Optional exact bank spelling of REPLY for targetless read. */
+  /* Opt in to mapfile/readarray with indexed_arrays. Borrow exactly
+   * "0123456789101112131415" in the bank for synthetic indices.
+   * Ordinary writable named arrays, no callbacks or traps. Require
+   * regular stable input, error-free positioning and no outside reads. */
+  shell_source_span_t array_indices;
   shell_source_span_t reply;
 } shell_act_inputs_t;
 typedef struct shell_act_cursor shell_act_cursor_t;
@@ -508,6 +513,8 @@ typedef struct {
   uint64_t trimmed;        /* Total terminal LFs removed, not characters. */
   /* Actual builtin read completions including empty EOF, with
    * physical input consumed and raw failure count. */
+  unsigned batches, batch_rows; /* Successful bulk reads and stored records. */
+
   unsigned record_reads, record_failures;
   uint64_t record_bytes;
   unsigned requests, steps, calls, peak_depth;

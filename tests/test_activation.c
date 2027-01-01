@@ -28633,7 +28633,32 @@ static void batch_skip_accounts_for_physical_bytes(void) {
         v.first == 8);
 }
 
+static void mapfile_clears_and_installs_real_members(void) {
+  const char *s = "a=([9]=old); mapfile -t a; emit \"${a[@]}\"; readarray -- "
+                  "a; emit \"${a[@]}\"A\n\nZ0123456789101112131415";
+  unsigned n = 73;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 4 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 4), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 4, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.fields[0] == 3 && seen.arg[0] == n &&
+        !seen.fields[1] && r.batches == 2 && r.batch_rows == 3 &&
+        r.record_bytes == 4 && !r.status);
+  input.array_indices.length = 0;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  mapfile_clears_and_installs_real_members();
   batch_skip_accounts_for_physical_bytes();
   batch_framing_distinguishes_limit_empty_and_eof();
   equal_match_control_can_disclose_different_digits();

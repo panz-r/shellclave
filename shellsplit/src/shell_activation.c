@@ -1252,7 +1252,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       goto complete_command;
     }
-    if (op->kind == ACT_RECORD) {
+    if (op->kind == ACT_RECORD || op->kind == ACT_BATCH) {
       const shell_act_inputs_t *inputs = p->io->inputs;
       shell_act_fds_t local = m->fds;
       if (op->actions) {
@@ -1276,6 +1276,25 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       shell_record_reader_t reader = op->reader;
       reader.character_mode = (unsigned char)m->mode;
       unsigned *cursor = m->cursor->offset + handle->origin;
+      if (op->kind == ACT_BATCH) {
+        if (p->on_record)
+          return SHELL_DEP_EUNMODELED;
+        shell_act_batch_t view;
+        st = shell_act_batch(p->source, p->bank_size, inputs->feeds[key].bytes,
+                             *cursor, &op->batch, &view);
+        if (st)
+          return st;
+        st = act_batch_store(&m->jobs, p, op, &view);
+        if (st)
+          return st;
+        m->report.record_bytes += view.next - *cursor;
+        *cursor = view.next;
+        ++m->report.batches;
+        m->report.batch_rows += view.count;
+        binding_event(m, op->head);
+        raw = 0;
+        goto complete_command;
+      }
       shell_act_record_t row;
       st = shell_act_scan(p->source, p->bank_size, inputs->feeds[key].bytes,
                           *cursor, &reader, &row);
@@ -4360,6 +4379,15 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
         return SHELL_DEP_EUNMODELED;
       op.kind = ACT_CAPTURE_PRINT;
       op.capture = r->capture;
+    } else if (spelling(s, r->head, "mapfile") ||
+               spelling(s, r->head, "readarray")) {
+      if (!p->indexed_arrays || !p->io || !p->io->inputs ||
+          !p->io->inputs->array_indices.length || op.override_path ||
+          op.environment_name.length || r->background)
+        return SHELL_DEP_EUNMODELED;
+      shell_dep_error_t parsed = act_batch_parse(s, r->words, r->count, &op);
+      if (parsed)
+        return parsed;
     } else if (p->scalar_output && spelling(s, r->head, "printf") &&
                r->count >= 3 && r->words->role == ACT_LITERAL &&
                spelling(s, r->words[0].bytes, "-v")) {
@@ -5526,13 +5554,14 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       act_op_t *item = &p->ops[p->count - 1u];
       if (item->background ||
           (item->kind != ACT_CALL && item->kind != ACT_REQUEST &&
-           item->kind != ACT_OPTIONS && item->kind != ACT_MASK &&
-           item->kind != ACT_PWD && item->kind != ACT_CD &&
-           item->kind != ACT_TRANSIENT && item->kind != ACT_PERSIST &&
-           item->kind != ACT_WAIT && item->kind != ACT_FIXED &&
-           item->kind != ACT_SHADOW && item->kind != ACT_PRINT_STREAM &&
-           item->kind != ACT_PRINT_SET && item->kind != ACT_TEST &&
-           item->kind != ACT_GLOB_TEST && item->kind != ACT_PIPE_QUERY))
+           item->kind != ACT_BATCH && item->kind != ACT_OPTIONS &&
+           item->kind != ACT_MASK && item->kind != ACT_PWD &&
+           item->kind != ACT_CD && item->kind != ACT_TRANSIENT &&
+           item->kind != ACT_PERSIST && item->kind != ACT_WAIT &&
+           item->kind != ACT_FIXED && item->kind != ACT_SHADOW &&
+           item->kind != ACT_PRINT_STREAM && item->kind != ACT_PRINT_SET &&
+           item->kind != ACT_TEST && item->kind != ACT_GLOB_TEST &&
+           item->kind != ACT_PIPE_QUERY))
         return SHELL_DEP_EUNMODELED;
       item->negated = true;
     }
@@ -6027,6 +6056,11 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     out->single_input = !memchr(s, '\n', n);
   }
   if (entry->io && entry->io->inputs) {
+    shell_source_span_t index = entry->io->inputs->array_indices;
+    if (index.length && (index.start > out->bank_size ||
+                         index.length > out->bank_size - index.start ||
+                         !spelling(s, index, "0123456789101112131415")))
+      return SHELL_DEP_EUNMODELED;
     shell_source_span_t reply = entry->io->inputs->reply;
     if (reply.length && (reply.start > out->bank_size ||
                          reply.length > out->bank_size - reply.start ||
