@@ -150,6 +150,8 @@ typedef struct {
   act_values_t *read_storage;
   bool temporary, inherited_frame;
   unsigned mode;
+  shell_source_span_t path;
+  bool path_set;
   /* One reusable save area. Nested asynchronous submissions are not
    * admitted; synchronous nested frames see the same worker state. */
   act_binding_t parent[ACT_OPS];
@@ -159,9 +161,13 @@ typedef struct {
 static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
                                   unsigned char *raw) {
   if (m->program->search) {
-    shell_dep_error_t st =
-        act_resolve(m->program->search, r->source + r->command.start,
-                    r->command.length, &r->executable);
+    shell_act_search_t current = *m->program->search;
+    if (m->path_set) {
+      current.path = r->source + m->path.start;
+      current.length = m->path.length;
+    }
+    shell_dep_error_t st = act_resolve(&current, r->source + r->command.start,
+                                       r->command.length, &r->executable);
     if (st != SHELL_DEP_OK)
       return st;
   }
@@ -210,6 +216,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       act_completion_t child = current;
       unsigned parent_mode = m->mode;
+      shell_source_span_t parent_path = m->path;
+      bool parent_set = m->path_set;
       unsigned saved = m->jobs.bindings;
       memcpy(m->parent, m->jobs.saved, saved * sizeof *m->parent);
       m->worker = token;
@@ -218,6 +226,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       memcpy(m->jobs.saved, m->parent, saved * sizeof *m->parent);
       m->jobs.bindings = saved;
       m->mode = parent_mode;
+      m->path = parent_path;
+      m->path_set = parent_set;
       if (st != SHELL_DEP_OK)
         return st;
       st = act_finish(&m->jobs, token, child.byte);
@@ -440,6 +450,20 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         } else
           frame->offset += op->value;
       }
+    } else if (op->kind == ACT_PATH) {
+      if (!p->search)
+        return SHELL_DEP_EUNMODELED;
+      act_values_t values;
+      shell_dep_error_t st =
+          act_expand_bound(&m->jobs, p->source, p->words + op->words, 1, args,
+                           iterator, &values);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (values.count != 1)
+        return SHELL_DEP_EUNMODELED;
+      m->path = values.fields[0];
+      m->path_set = true;
+      raw = 0;
     } else if (op->kind == ACT_LOCALE) {
       m->mode = op->value;
       raw = 0;

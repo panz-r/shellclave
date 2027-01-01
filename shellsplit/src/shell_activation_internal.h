@@ -81,6 +81,7 @@ enum {
 typedef enum {
   ACT_REQUEST,
   ACT_INCLUDE,
+  ACT_PATH,
   ACT_FIXED,
   ACT_CALL,
   ACT_TRAP,

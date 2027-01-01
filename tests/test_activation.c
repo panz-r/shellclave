@@ -105,6 +105,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 typedef struct {
   unsigned count;
   unsigned workers[128];
+  uint64_t executables[128];
   uint32_t masks[128];
   unsigned char status[128];
   unsigned modes[128];
@@ -117,6 +118,7 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   unsigned n = s->count++;
   CHECK(r->ordinal == n && n < 128);
   s->workers[n] = r->worker;
+  s->executables[n] = r->executable;
   s->masks[n] = r->live;
   s->depth[n] = r->depth;
   s->modes[n] = r->character_mode;
@@ -2512,7 +2514,35 @@ static void approved_tools_need_the_resolved_identity(void) {
   st_policy_free(shape_op);
 }
 
+static void typed_path_changes_do_not_escape_workers(void) {
+  st_policy_t *shape_op = shape("op");
+  shell_act_candidate_t table[] = {{"/a/op", 5, 11}, {"/b/op", 5, 22}};
+  shell_act_search_t search = {
+      .candidates = table, .count = 2, .path = "/a:/b", .length = 5};
+  shell_act_entry_t e = clean;
+  e.search = &search;
+  sg_act_form_t f = {.shape = shape_op, .raw = 7};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  uint64_t ids[] = {11};
+  rule.check_tools = true;
+  rule.tools = ids;
+  rule.tool_count = 1;
+  const char *s = "f(){ v=/b; op; }; f & wait; op";
+  act_program_t p;
+  CHECK(act_compile(s, strlen(s), &p) == SHELL_DEP_OK);
+  p.search = &search;
+  p.ops[0].kind = ACT_PATH;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 2 && seen.executables[0] == 22 &&
+        seen.executables[1] == 11);
+  CHECK(rule.check_tools && e.search == &search);
+  st_policy_free(shape_op);
+}
+
 int main(void) {
+  typed_path_changes_do_not_escape_workers();
   approved_tools_need_the_resolved_identity();
   same_argv_can_have_distinct_executable_contracts();
   unproved_search_never_reaches_a_model();
