@@ -320,6 +320,7 @@ typedef struct {
 typedef struct {
   unsigned number;
   shell_source_span_t key, value;
+  unsigned version;
 } act_cell_t;
 typedef struct {
   unsigned count;
@@ -328,7 +329,7 @@ typedef struct {
 
 enum { ACT_ARRAYS = 8 };
 typedef struct {
-  unsigned array_count;
+  unsigned array_count, array_clock;
   act_array_t arrays[ACT_ARRAYS];
   uint32_t live, completed;
   /* One named regular-input drain. Bits denote distinct parent writer

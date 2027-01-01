@@ -76,7 +76,9 @@ typedef struct shell_act_iteration {
   shell_source_span_t array, subscript, element;
   bool by_key;
   unsigned population; /* Before slicing. */
-  bool guard;          /* Prospective pass only. id is zero on guard probes. */
+  unsigned
+      cell_version; /* Only meaningful within this dynamic shell lineage. */
+  bool guard;       /* Prospective pass only. id is zero on guard probes. */
 } shell_act_iteration_t;
 /* Callback-lifetime dynamic case context. The same frozen subject
  * backs all arm visits for a dispatch. An unconditional fall-through
@@ -501,6 +503,12 @@ shell_dep_error_t shell_act_analyze(const char *source, size_t length,
                                     shell_act_report_t *report)
     SHELL_NONNULL(1, 3, 4, 6);
 
+/* During a request, visit must be its array iteration or an active
+ * array ancestor. True iff the binding still names the same unmodified
+ * cell in this shell. Not a physical identity check. */
+bool shell_act_cell_current(const shell_act_request_t *request,
+                            const shell_act_iteration_t *visit)
+    SHELL_NONNULL(1, 2);
 #ifdef __cplusplus
 }
 #endif

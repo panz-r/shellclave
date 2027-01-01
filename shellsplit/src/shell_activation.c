@@ -1147,6 +1147,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       unsigned count = args.count;
       shell_source_span_t paired[SHELL_ACT_ARGS], array = {0};
       unsigned population = 0;
+      unsigned versions[SHELL_ACT_ARGS];
       bool keys = false;
       const act_word_t *head =
           op->kind == ACT_LIST && op->count == 1 ? p->words + op->words : NULL;
@@ -1161,6 +1162,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         array = head->bytes;
         keys = head->role == ACT_KEYS;
         for (unsigned k = 0; k < count; ++k) {
+          versions[k] = view.cells[k].version;
           snapshot[k] = keys ? view.cells[k].key : view.cells[k].value;
           paired[k] = keys ? view.cells[k].value : view.cells[k].key;
         }
@@ -1209,6 +1211,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                        .pass = j + 1,
                                        .id = ++m->report.iterations};
         if (array.length) {
+          visit.cell_version = versions[j];
           visit.subscript = keys ? snapshot[j] : paired[j];
           visit.element = keys ? paired[j] : snapshot[j];
         }
@@ -4283,4 +4286,14 @@ shell_dep_error_t act_selector(act_program_t *p, shell_source_span_t selector,
   op->words = p->used;
   p->words[p->used++] = word;
   return SHELL_DEP_OK;
+}
+
+bool shell_act_cell_current(const shell_act_request_t *r,
+                            const shell_act_iteration_t *v) {
+  const act_jobs_t *state = &r->environment->machine->jobs;
+  const act_array_t *map = act_array_get(state, r->source, v->array);
+  const act_cell_t *hit;
+  return map &&
+         act_array_find(map, r->source, v->subscript, &hit) == SHELL_DEP_OK &&
+         hit && hit->version == v->cell_version;
 }

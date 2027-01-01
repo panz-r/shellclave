@@ -111,6 +111,7 @@ typedef struct {
   unsigned workers[128], arm[128], producer[128], forwarded[128];
   bool forced[128];
   bool guard[128];
+  bool live_cell[128];
   unsigned pass[128], item[128], parent[128], map_key[128], map_value[128],
       population[128];
   unsigned fields[128], globs[128], stage[128], group[128], stage_source[128];
@@ -167,6 +168,8 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
     s->pass[n] = r->iteration->pass;
     s->guard[n] = r->iteration->guard;
     s->item[n] = r->iteration->item.start;
+    if (r->iteration->array.length)
+      s->live_cell[n] = shell_act_cell_current(r, r->iteration);
     s->map_key[n] = r->iteration->subscript.start;
     s->map_value[n] = r->iteration->element.start;
     s->population[n] = r->iteration->population;
@@ -13911,7 +13914,22 @@ static void complete_array_policy_cannot_be_vacuous_on_omitted_slots(void) {
   st_policy_free(p);
 }
 
+static void array_generation_is_per_cell_not_per_name(void) {
+  const char *s = "A=([2]=x [5]=y); for i in \"${!A[@]}\"; do A[9]=z; alpha; "
+                  "A[i]=\"${A[i]}\"; beta; done";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 4 && seen.live_cell[0] && !seen.live_cell[1] &&
+        seen.live_cell[2] && !seen.live_cell[3]);
+}
+
 int main(void) {
+  array_generation_is_per_cell_not_per_name();
   complete_array_policy_cannot_be_vacuous_on_omitted_slots();
   same_bytes_cannot_exchange_array_owners();
   dispatch_must_use_the_value_paired_with_the_visited_key();

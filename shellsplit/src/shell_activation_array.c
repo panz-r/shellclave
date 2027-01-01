@@ -69,7 +69,7 @@ shell_dep_error_t act_array_put(act_array_t *map, const char *s,
             (map->count - j) * sizeof *map->cells);
     ++map->count;
   }
-  map->cells[j] = (act_cell_t){n, key, value};
+  map->cells[j] = (act_cell_t){.number = n, .key = key, .value = value};
   return SHELL_DEP_OK;
 }
 
@@ -167,6 +167,11 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
     if (err != SHELL_DEP_OK)
       return err;
   }
+  /* New or overwritten cells have no version. Copied siblings keep
+   * their original creation witness. The route budget bounds the clock. */
+  for (unsigned j = 0; j < next.count; ++j)
+    if (!next.cells[j].version)
+      next.cells[j].version = ++state->array_clock;
   return act_array_install(state, p->source, op->head, &next);
 }
 
