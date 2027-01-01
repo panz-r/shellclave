@@ -104,6 +104,10 @@ typedef struct {
   /* For selected second and subsequent entries, require the
    * previous executed arm's result (empty body yields zero). */
   const sg_act_outcomes_t *after;
+  /* Nonzero additionally requires the previous arm's returned
+   * status to be supplied by this declared direct request family.
+   * May be forwarded through a function. Never inferred by value. */
+  uint64_t prior_family;
 } sg_act_arm_rule_t;
 /* A selected handler requires an active case and an exact subject
  * in this borrowed set. Empty set permits no subject. Byte storage

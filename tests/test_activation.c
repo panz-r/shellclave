@@ -32740,7 +32740,34 @@ static void case_transition_status(void) {
   st_policy_free(b);
 }
 
+static void case_transition_supplier(void) {
+  const char *s = "f(){ probe; }; case A in A) f ;& B) hit ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = e.extended_loops = true;
+  st_policy_t *a = shape("probe"), *b = shape("hit");
+  sg_effect_operand_bytes_t subject = {"A", 1};
+  sg_act_handler_t h = {.subjects = &subject, .count = 1};
+  sg_act_form_t f[] = {{.shape = a}, {.shape = b, .handler = &h}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .check_handlers = true};
+  sg_act_arm_rule_t arms = {.minimum = 1};
+  rule.arms = &arms;
+  arms.kinds = SG_ACT_FORCED_ENTRY;
+  arms.prior_family = f[0].result_family = 77;
+  f[0].raw = 1;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "case A in A) probe; false ;& B) hit ;; esac";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_ARM_TRANSITION);
+  s = "case A in A) ! probe ;& B) hit ;; esac";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_ARM_TRANSITION);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  case_transition_supplier();
   case_transition_status();
   case_arm_coverage();
   case_arm_protocol_keys();
