@@ -1212,13 +1212,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (paths.count != first + 1u)
         return SHELL_DEP_EUNMODELED;
       shell_source_span_t target = paths.fields[first], next_dir = {0};
-      if (!act_directory_name(p->source, p->bank_size, target))
+      bool absolute = target.length && p->source[target.start] == '/';
+      if (!target.length || (!first && p->source[target.start] == '-') ||
+          (absolute && !act_directory_name(p->source, p->bank_size, target)))
         return SHELL_DEP_EUNMODELED;
       unsigned domain =
           nav->change(p->source, m->jobs.cwd, target, &next_dir, nav->context);
       if (domain == SHELL_ACT_CD_OK) {
         if (!act_directory_name(p->source, p->bank_size, next_dir) ||
-            !same(p->source, target, next_dir))
+            (absolute && !same(p->source, target, next_dir)))
           return SHELL_DEP_EUNMODELED;
         for (unsigned j = 0; j < m->jobs.bindings; j++) {
           shell_source_span_t name = m->jobs.saved[j].name;

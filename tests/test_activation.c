@@ -25232,7 +25232,30 @@ static void function_changes_parent_directory_unless_executed_in_a_child(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void relative_directory_change_retargets_binary_search(void) {
+  const char *s = "cd sub; bin/tool/work/sub";
+  unsigned n = 16;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  loc.change = nav_answer;
+  shell_source_span_t dest = FIELD(n, 9);
+  loc.context = &dest;
+  shell_act_candidate_t table[] = {{"/work/sub/bin/tool", 18, 42}};
+  shell_act_search_t search = {.candidates = table, .count = 1};
+  e.search = &search;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.executables[0] == 42 && r.cwd.start == n);
+  dest.start = UINT32_MAX;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  relative_directory_change_retargets_binary_search();
   function_changes_parent_directory_unless_executed_in_a_child();
   directory_failure_keeps_the_last_successful_base();
   feed_identity_uses_open_base_and_rejects_an_ambiguous_relative_fact();
