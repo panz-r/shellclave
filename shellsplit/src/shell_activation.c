@@ -1527,9 +1527,24 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           *out = joined;
           return SHELL_DEP_OK;
         }
+        if (op->wait_name.length) {
+          const act_binding_t *b =
+              act_lookup(&m->jobs, p->source, op->wait_name);
+          if (b && (b->exported || b->kind == ACT_BIND_ARRAY))
+            return SHELL_DEP_EUNMODELED;
+          act_binding_t set = {.name = op->wait_name,
+                               .kind = joined.joined ? ACT_BIND_JOB
+                                                     : ACT_BIND_UNSET,
+                               .token = joined.joined};
+          st = act_store(&m->jobs, p->source, set);
+          if (st)
+            return st;
+          binding_event(m, op->wait_name);
+        }
         ++m->report.joins;
         m->report.last_join =
             (shell_act_join_t){.site = op->site,
+                               .destination = op->wait_name,
                                .next = op->next_job,
                                .eligible = eligible,
                                .owner = joined.joined,
@@ -2955,6 +2970,24 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
          * classified. It is not a normal one-pass operand expansion. */
         r.words[r.count].bytes = w;
       } else if (spelling(s, r.head, "wait")) {
+        if (!r.count && !wait_end && r.next_job && spelling(s, w, "-p")) {
+          if (r.wait_name.length)
+            return SHELL_DEP_EUNMODELED;
+          unsigned start = blanks(s, (unsigned)after, end);
+          size_t stop;
+          if (start == after || start >= end ||
+              !shell_source_skip_shell_word(s, end, start, &stop) ||
+              stop <= start || stop > end)
+            return SHELL_DEP_EUNMODELED;
+          r.wait_name = (shell_source_span_t){start, (unsigned)stop - start};
+          if (!identifier(s, r.wait_name) ||
+              !shell_builtin_plain_scalar_name(s + start, r.wait_name.length) ||
+              spelling(s, r.wait_name, "PATH"))
+            return SHELL_DEP_EUNMODELED;
+          r.site.length = (unsigned)stop - r.site.start;
+          at = blanks(s, (unsigned)stop, end);
+          continue;
+        }
         if (!r.count && !wait_end && spelling(s, w, "-n")) {
           if (r.next_job)
             return SHELL_DEP_EUNMODELED;
@@ -3422,6 +3455,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       if (function)
         return SHELL_DEP_EUNMODELED;
       if (r->next_job) {
+        op.wait_name = r->wait_name;
         op.next_job = true;
         p->uses_next = true;
       }

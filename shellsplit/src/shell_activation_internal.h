@@ -181,6 +181,7 @@ enum { ACT_ARM_STOP, ACT_ARM_FORCE, ACT_ARM_RETEST };
 typedef struct {
   act_kind_t kind;
   act_link_t incoming;
+  shell_source_span_t wait_name;
   bool next_job;
   shell_source_span_t site, head;
   bool declare_capture;
@@ -320,6 +321,7 @@ typedef struct {
   act_link_t next;
   bool pipe_next, merge;
   bool background;
+  shell_source_span_t wait_name;
   bool next_job;
 } act_request_t;
 shell_dep_error_t act_request(const char *source, unsigned start, unsigned end,

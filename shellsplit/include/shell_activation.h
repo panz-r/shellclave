@@ -293,6 +293,8 @@ typedef struct {
   bool next;
   uint32_t
       eligible; /* For wait -n only: actual selectable set before retirement. */
+  shell_source_span_t
+      destination; /* Empty when no -p assignment was requested. */
 } shell_act_join_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte

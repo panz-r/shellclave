@@ -22658,7 +22658,38 @@ static void next_wait_respects_the_actual_subset(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void wait_assignment_is_atomic_after_operand_expansion(void) {
+  const char *s = "alpha & a=$!; saved=$a; wait -n -p a \"$a\"; [[ $a == "
+                  "\"$saved\" ]] && hit; wait -n -p a || [[ ! -v a ]]";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.fixed_jobs = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.next_jobs = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && !r.status && r.joins == 2 &&
+        r.last_join.destination.length == 1 && !r.last_join.owner);
+  s = "wait -n -p OPTIND";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+  s = "wait -n -p a -p b";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+  s = "wait -n -p";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  wait_assignment_is_atomic_after_operand_expansion();
   next_wait_respects_the_actual_subset();
   next_wait_singleton_and_no_child_are_distinct();
   saved_handle_has_presence_not_numeric_bytes();
