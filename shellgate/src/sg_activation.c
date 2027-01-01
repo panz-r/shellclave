@@ -408,8 +408,11 @@ static shell_dep_error_t pass_event(audit_t *a, const shell_act_request_t *r,
   if (rule->descendants)
     while (visit && !same_owner(rule, visit))
       visit = visit->outer;
-  if (!visit || visit->guard || !same_owner(rule, visit))
+  if (!visit || visit->guard || !same_owner(rule, visit)) {
+    if (rule->exclusive)
+      note(a, SG_ACT_PASS_OUTSIDE, r->site, r->ordinal);
     return SHELL_DEP_OK;
+  }
   if (rule->same_item) {
     if (!form->keyed || !visit->name.length)
       return SHELL_DEP_EUNMODELED;

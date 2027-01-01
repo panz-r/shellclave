@@ -6134,7 +6134,28 @@ static void zero_pass_is_not_proof_of_participation(void) {
   st_policy_free(p);
 }
 
+static void extra_event_after_the_list_is_not_owned(void) {
+  const char *s = "for x in A; do op A; done; op B";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  st_policy_t *p = shape("op *");
+  sg_act_form_t f = {.shape = p, .key = 1, .pass_event = true};
+  sg_act_pass_t scope = {.site = FIELD(0, strlen(s)), .exclusive = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .pass = &scope};
+  scope.site.length = (unsigned)(strstr(s, "; op B") - s);
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PASS_OUTSIDE && r.ordinal == 1);
+  s = "while op A; do break; done";
+  scope.site.length = strlen(s);
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_PASS_OUTSIDE);
+  scope.exclusive = false;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  extra_event_after_the_list_is_not_owned();
   zero_pass_is_not_proof_of_participation();
   wrapped_events_use_their_own_key_and_raw_result();
   pass_success_and_attempts_are_independent();

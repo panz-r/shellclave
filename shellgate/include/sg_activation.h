@@ -279,6 +279,7 @@ typedef struct {
   bool success_minimum; /* Minimum counts raw successes. Max always counts
                            attempts. */
   bool require_entry;   /* Require at least one completed selected body. */
+  bool exclusive;       /* Selected requests must be inside the body. */
 } sg_act_pass_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -406,6 +407,7 @@ typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_PASS_LIMIT,
   SG_ACT_PASS_ABSENT,
+  SG_ACT_PASS_OUTSIDE,
   SG_ACT_PASS_MISSING,
   SG_ACT_PASS_KEY,
   SG_ACT_SOURCE_VERSION,
