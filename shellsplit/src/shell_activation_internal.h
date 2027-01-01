@@ -294,6 +294,8 @@ typedef struct {
   unsigned (*choose_job)(
       void *,
       unsigned); /* Optional zero-based rank within a nonempty eligible set. */
+  unsigned (*choose_image)(void *,
+                           unsigned); /* Rank among feasible outcomes. */
   bool (*choose_open)(void *); /* Optional finite exploration callback. */
   shell_dep_error_t (*on_open)(void *, const shell_act_open_t *, bool);
   /* Successful submissions and completed wait boundaries. Tokens are

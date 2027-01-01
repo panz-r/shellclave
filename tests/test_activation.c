@@ -25041,7 +25041,30 @@ static void fatal_not_found_and_successor_127_have_distinct_termination(void) {
   st_policy_free(p);
 }
 
+static void only_successful_replacements_branch_over_program_statuses(void) {
+  shell_act_entry_t e = clean;
+  e.handoffs = true;
+  unsigned mode = 7;
+  e.image_outcomes = image_result;
+  e.image_context = &mode;
+  st_policy_t *p = shape("worker");
+  sg_act_form_t f = {
+      .shape = p, .handoff = true, .raw = 127, .alternative = true, .other = 0};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  const char *s = "exec worker";
+  sg_act_paths_t got = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(got.complete && got.routes == 4 &&
+        got.fatal_image[1] == (UINT64_C(3) << 62) && got.replaced[0] == 1 &&
+        got.replaced[1] == (UINT64_C(1) << 63) && got.min_requests == 0 &&
+        got.max_requests == 1);
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  mode = 9;
+  CHECK(!sg_act_paths(s, strlen(s), &e, &rule).complete);
+  st_policy_free(p);
+}
+
 int main(void) {
+  only_successful_replacements_branch_over_program_statuses();
   fatal_not_found_and_successor_127_have_distinct_termination();
   failed_image_capture_replaces_stale_bytes_and_preserves_declaration_masking();
   failed_image_in_a_child_ignores_parent_execfail_but_returns_its_byte();

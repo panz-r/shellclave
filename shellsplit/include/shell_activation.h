@@ -668,7 +668,9 @@ typedef struct {
   bool next_jobs;
   /* Opt into noninteractive external exec, initially with execfail off.
    * NULL image_outcomes asserts success after successful setup. Otherwise
-   * supply one image outcome. The model describes successful images only. */
+   * supply the complete nonempty mask of independently feasible outcomes.
+   * Direct analysis refuses multiple outcomes. The model describes only
+   * successful images. Failure contracts exclude command-local prefixes. */
   bool handoffs;
   shell_act_image_fn image_outcomes;
   void *image_context; /* Optional borrowed callback data. */

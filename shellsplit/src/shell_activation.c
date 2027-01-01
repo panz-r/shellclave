@@ -2491,6 +2491,18 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (op->handoff && p->image_outcomes) {
         unsigned mode =
             p->image_outcomes(p->source, op->site, image, p->image_context);
+        if (!mode || (mode & ~7u))
+          return SHELL_DEP_EUNMODELED;
+        if (mode & (mode - 1u)) {
+          if (!p->choose_image)
+            return SHELL_DEP_EUNMODELED;
+          unsigned rank = p->choose_image(m->context, active_count(mode));
+          while (rank) {
+            mode &= mode - 1u;
+            --rank;
+          }
+          mode &= 0u - mode;
+        }
         if (mode != SHELL_ACT_REPLACED) {
           if (mode == SHELL_ACT_NOT_FOUND &&
               memchr(p->source + image.start, '/', image.length))

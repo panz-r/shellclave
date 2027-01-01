@@ -202,7 +202,7 @@ typedef struct {
   bool concurrent_inputs;
   unsigned char input_attempts[SHELL_ACT_ARGS];
   const unsigned char *choices;
-  unsigned short widths[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS + 1];
+  unsigned short widths[2 * SHELL_ACT_EVENTS + 3 * ACT_STEPS + 1];
   uint64_t emitted[SHELL_ACT_STAGES];
   const sg_act_stream_t *streams[SHELL_ACT_STAGES];
   struct {
@@ -1095,7 +1095,7 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
     previous->known = false;
   return SHELL_DEP_OK;
 }
-static unsigned choose_job(void *opaque, unsigned count) {
+static unsigned choose_rank(void *opaque, unsigned count) {
   audit_t *a = opaque;
   unsigned slot = a->decisions++;
   a->widths[slot] = (unsigned short)count;
@@ -4283,7 +4283,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
            max_masked = 0;
   unsigned min_dispatches = UINT32_MAX, max_dispatches = 0,
            min_arms = UINT32_MAX, max_arms = 0, max_forced = 0;
-  unsigned char choices[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS + 1] = {0};
+  unsigned char choices[2 * SHELL_ACT_EVENTS + 3 * ACT_STEPS + 1] = {0};
   uint32_t may_pending = 0, must_pending = UINT32_MAX;
   uint32_t may_collected = 0, must_collected = UINT32_MAX, may_due = 0,
            must_due = UINT32_MAX;
@@ -4347,7 +4347,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       p.on_branch = close_branch;
     if (rule->input && rule->input->resume_suffix)
       p.on_remaining = audit_remaining;
-    p.choose_job = choose_job;
+    p.choose_job = choose_rank;
+    p.choose_image = choose_rank;
     p.choose_open = choose_open;
     if (rule->ledger) {
       result.analysis = sg_ledger_begin(a.ledger, rule->ledger, source,
