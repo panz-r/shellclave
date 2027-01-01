@@ -460,22 +460,38 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         raw = branch.byte;
       } else
         raw = 0;
-    } else if (op->kind == ACT_FOR) {
-      if (!m->stack.depth && !m->reading)
+    } else if (op->kind == ACT_FOR || op->kind == ACT_LIST) {
+      if (op->kind == ACT_FOR && !m->stack.depth && !m->reading)
         return SHELL_DEP_EUNMODELED;
       /* A positional for-list expands before its first iteration.
        * Subsequent set -- writes cannot redirect an existing snapshot. */
       shell_source_span_t snapshot[SHELL_ACT_ARGS];
       act_trace_t origins = {0};
       unsigned offset = 0;
-      if (frame) {
-        origins = frame->trace;
-        offset = frame->offset;
+      unsigned count = args.count;
+      if (op->kind == ACT_LIST) {
+        act_globs_t list;
+        shell_dep_error_t st = act_glob_args(
+            p->source, &m->jobs, p->words + op->words, op->count, args,
+            iterator, p->directory, m->options, frame, &list);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (list.failed)
+          return expansion_failure(m, &list, out);
+        count = list.values.count;
+        memcpy(snapshot, list.values.fields, count * sizeof *snapshot);
+        origins.count = list.used;
+        memcpy(origins.events, list.events, list.used * sizeof *list.events);
+      } else {
+        if (frame) {
+          origins = frame->trace;
+          offset = frame->offset;
+        }
+        if (count)
+          memcpy(snapshot, args.fields, count * sizeof *snapshot);
       }
-      if (args.count)
-        memcpy(snapshot, args.fields, args.count * sizeof *snapshot);
       act_completion_t last = current;
-      for (unsigned j = 0; j < args.count; ++j) {
+      for (unsigned j = 0; j < count; ++j) {
         if (op->head.length) {
           act_binding_t b = {.name = op->head, .value = snapshot[j]};
           if (origins.count) {
@@ -500,7 +516,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return SHELL_DEP_OK;
         }
       }
-      raw = args.count ? last.byte : 0;
+      raw = count ? last.byte : 0;
     } else if (op->kind == ACT_REPLACE) {
       if (!frame)
         return SHELL_DEP_EUNMODELED;
@@ -803,7 +819,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
      * A function invocation, in contrast, is a new simple command. */
     if (op->negated)
       raw = raw ? 0u : 1u;
-    bool compound = op->kind == ACT_IF || op->kind == ACT_FOR;
+    bool compound =
+        op->kind == ACT_IF || op->kind == ACT_FOR || op->kind == ACT_LIST;
     current = act_complete(raw, p->errexit, context.tested || compound, false);
     if (current.reason != ACT_FALLTHROUGH)
       break;
