@@ -419,11 +419,36 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   }
   return SHELL_DEP_OK;
 }
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    place_match(const sg_act_place_t *q, const sg_act_path_t *path,
+                bool *match) {
+  size_t n = q->root.length;
+  if (!n || !q->root.data || !valid_path_components(q->root.data, n, true))
+    return SHELL_DEP_EUNMODELED;
+  *match = path->length == n || (q->descendants && path->length > n &&
+                                 (n == 1 || path_byte(path, n) == '/'));
+  for (size_t i = 0; *match && i < n; i++)
+    if (path_byte(path, i) != (unsigned char)q->root.data[i])
+      *match = false;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
                                     bool ok) {
   audit_t *a = opaque;
   const sg_act_rule_t *rule = a->rule;
-  if (rule->open_mask && ok && q->mode != SHELL_ACT_INPUT) {
+  bool selected_open = rule->open_mask && ok && q->mode != SHELL_ACT_INPUT;
+  if (selected_open && rule->protected_open) {
+    shell_act_request_t key = {
+        .source = q->source, .cwd = q->cwd, .args = {&q->path, 1}};
+    sg_act_path_t path;
+    if (!sg_act_path_resolve(&key, 0, rule->cwd, &path))
+      return SHELL_DEP_EUNMODELED;
+    shell_dep_error_t checked =
+        place_match(rule->protected_open, &path, &selected_open);
+    if (checked)
+      return checked;
+  }
+  if (selected_open) {
     bool clear = a->result.finding == SG_ACT_CLEAR;
     shell_dep_error_t status = check_mask(a, rule->open_mask, q->mask_known,
                                           q->mask, q->site, q->next_request);
@@ -4272,7 +4297,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
                           .state = rule->service ? rule->service->initial : 0}};
   act_program_t p;
   shell_dep_error_t st =
-      missing_ledger(rule) ||
+      missing_ledger(rule) || (rule->protected_open && !rule->open_mask) ||
               ((rule->changes || rule->workspace_changes) &&
                !entry->location) ||
               (rule->persistent && (!entry->io || !entry->io->persist)) ||
@@ -4363,7 +4388,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
-  if (missing_ledger(rule) ||
+  if (missing_ledger(rule) || (rule->protected_open && !rule->open_mask) ||
       ((rule->changes || rule->workspace_changes) && !entry->location) ||
       (rule->persistent && (!entry->io || !entry->io->persist)) ||
       (rule->ledger && rule->ledger->revoke_opens && !entry->io) ||

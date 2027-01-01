@@ -25853,7 +25853,30 @@ an_earlier_open_counts_even_if_a_later_redirection_prevents_launch(void) {
   st_policy_free(p);
 }
 
+static void only_protected_relative_opens_require_the_stricter_mask(void) {
+  const char *s = "emit key >secrets/a >secret/b";
+  shell_act_entry_t e = clean;
+  e.track_mask = true;
+  e.initial_mask = 022;
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t f = {.shape = p, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_mask_t limit = {.required = 077};
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  rule.open_mask = &limit;
+  rule.cwd = (sg_effect_operand_bytes_t){"/work", 5};
+  sg_act_place_t place = {.root = {"/work/secret", 12}, .descendants = true};
+  rule.protected_open = &place;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_MASK && got.open_serial == 2);
+  place.descendants = false;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  only_protected_relative_opens_require_the_stricter_mask();
   an_earlier_open_counts_even_if_a_later_redirection_prevents_launch();
   mask_assurance_is_a_launch_fact_not_a_final_value();
   captured_mask_restores_the_original_even_after_intervening_changes();

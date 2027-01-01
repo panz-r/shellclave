@@ -1435,6 +1435,8 @@ typedef struct {
   /* Every successful shell open capable of creation, even when
    * a later setup operation prevents the intended command. */
   const sg_act_mask_t *open_mask;
+  const sg_act_place_t *protected_open; /* Optional path filter for open_mask.
+    Compare the complete resolved name using the open-time base. */
   bool check_sources;
   const sg_act_transfer_t *transfer; /* Optional root handoff contract. */
   /* Optional external-tool scope. Borrow a strictly increasing set
