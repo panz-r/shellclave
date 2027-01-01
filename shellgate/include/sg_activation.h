@@ -1516,7 +1516,8 @@ typedef struct {
    * at body entry. origin also checks its exact byte range. */
   unsigned cell_field;
   bool current_cell; /* Same watched sparse cell version at use. */
-  bool same_shell;   /* Constrain selected pass_event requests. */
+  bool same_activation,
+      same_shell; /* Constrain selected pass_event requests. */
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
  * body entry starts fresh evidence. Guard probes are not body entries.

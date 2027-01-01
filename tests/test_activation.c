@@ -35686,6 +35686,9 @@ static void counter_request_scope(void) {
     q.same_shell = true;
     sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
     CHECK(got.status == SG_EFFECT_NO_MATCH);
+    q.same_activation = true;
+    CHECK(sg_act_evaluate(bank, n, &e, &rule).finding == SG_ACT_COUNTER_SCOPE);
+    q.same_activation = false;
     {
       char other[4096] = "for ((i=0;i<2;++i)); do ( hit \"$i\" ); done";
       unsigned length = (unsigned)strlen(other);

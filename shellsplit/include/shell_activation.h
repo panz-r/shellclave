@@ -144,7 +144,7 @@ typedef struct shell_act_iteration {
   unsigned watched_version;
   bool present;
   /* Arithmetic body owner; zeros at submission root. */
-  unsigned child, worker;
+  unsigned activation, child, worker;
 } shell_act_iteration_t;
 /* Callback-lifetime dynamic case context. The same frozen subject
  * backs all arm visits for a dispatch. An unconditional fall-through
