@@ -4073,6 +4073,26 @@ static void helper_environment_is_not_implicit(void) {
   st_policy_free(inner);
 }
 
+static void typed_environment_prefix_does_not_touch_parent(void) {
+  const char *s = "op; op"
+                  "MODEyesno";
+  unsigned n = 6;
+  shell_act_entry_t e = clean;
+  shell_act_initial_t init = {
+      .name = FIELD(n, 4), .value = FIELD(n + 4, 3), .exported = true};
+  e.initial = &init;
+  e.initial_count = 1;
+  e.bank_size = strlen(s);
+  act_program_t p;
+  CHECK(act_prepare(s, n, &e, &p) == SHELL_DEP_OK);
+  p.ops[0].environment_name = init.name;
+  p.ops[0].prefix.bytes = FIELD(n + 7, 2);
+  shell_act_report_t report;
+  env_seen_t seen = {0};
+  CHECK(act_analyze(&p, observe_env, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 2 && seen.length[0] == 2 && seen.length[1] == 3);
+}
+
 static void short_index_is_scoped_and_demand_driven(void) {
   st_policy_t *p = shape("fetch *");
   sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
@@ -4102,6 +4122,7 @@ static void short_index_is_scoped_and_demand_driven(void) {
 
 int main(void) {
   short_index_is_scoped_and_demand_driven();
+  typed_environment_prefix_does_not_touch_parent();
   helper_environment_is_not_implicit();
   environment_selector_is_not_a_direct_setting();
   empty_mode_need_not_be_absent();

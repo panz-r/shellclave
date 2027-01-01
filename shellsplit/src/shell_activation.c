@@ -151,6 +151,7 @@ typedef struct {
   bool temporary, inherited_frame;
   unsigned mode;
   shell_source_span_t path;
+  shell_source_span_t prefix_name, prefix_value;
   bool path_set;
   struct {
     bool declared, known;
@@ -637,7 +638,19 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                .activation = m->activations[m->stack.depth],
                                .depth = m->stack.depth,
                                .tested = context.tested};
-      if (op->override_path) {
+      if (op->environment_name.length) {
+        act_values_t local;
+        st = act_expand_bound(&m->jobs, p->source, &op->prefix, 1, args,
+                              iterator, &local);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (local.count != 1)
+          return SHELL_DEP_EUNMODELED;
+        m->prefix_name = op->environment_name;
+        m->prefix_value = local.fields[0];
+        st = dispatch(m, &r, &raw);
+        m->prefix_name = (shell_source_span_t){0};
+      } else if (op->override_path) {
         if (!p->search)
           return SHELL_DEP_EUNMODELED;
         act_values_t local;
@@ -2323,6 +2336,12 @@ shell_dep_error_t shell_act_environment(const shell_act_request_t *r,
   if (!r->environment)
     return SHELL_DEP_EUNMODELED;
   const act_machine_t *m = r->environment->machine;
+  if (length && m->prefix_name.length == length &&
+      !memcmp(name, r->source + m->prefix_name.start, length)) {
+    *present = true;
+    *value = m->prefix_value;
+    return SHELL_DEP_OK;
+  }
   for (unsigned j = 0; j < m->program->initial_count; ++j) {
     shell_source_span_t n = m->program->initial[j].name;
     if (n.length != length || memcmp(r->source + n.start, name, length))
