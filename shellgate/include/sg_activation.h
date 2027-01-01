@@ -1802,6 +1802,10 @@ typedef struct {
   /* Check the last modeled state at each normal zero return,
    * not after the caller has had a chance to finish the operation. */
   uint64_t published, persisted, retired_state;
+  /* Independent nonzero caps on elapsed model time on this
+   * execution lane and aggregate declared work during this activation.
+   * Requires a window. Neither proves external completion. */
+  uint64_t elapsed_limit, work_limit;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -2462,6 +2466,7 @@ typedef enum {
   SG_ACT_FRAME_PROTECTION,
   SG_ACT_FRAME_ROLLBACK,
   SG_ACT_FRAME_PUBLISH,
+  SG_ACT_FRAME_TIME,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,

@@ -329,6 +329,7 @@ typedef struct {
     unsigned child_source;
     unsigned char child_error;
     uint64_t initial_live, initial_disk;
+    uint64_t began, work_base;
     unsigned events, credit, last, failed, progress;
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
@@ -6390,6 +6391,9 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
   check_delegation(a, call);
   a->frames[call->depth].initial_live = a->result.state;
   a->frames[call->depth].initial_disk = a->result.durable;
+  a->frames[call->depth].began =
+      call->worker ? a->finish[call->worker - 1] : a->clock;
+  a->frames[call->depth].work_base = a->result.work;
   ++a->result.selected_calls;
   if (f->limit_calls && a->result.selected_calls > f->maximum_calls)
     frame_note(a, call, SG_ACT_FRAME_COUNT, 0);
@@ -6509,6 +6513,16 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
          (frame->persisted & ~a->result.durable) ||
          (frame->retired_state & a->result.state)))
       frame_note(a, call, SG_ACT_FRAME_PUBLISH, completion.byte);
+  }
+  if (selected_frame(frame, call)) {
+    unsigned d = call->depth;
+    (void)d;
+    uint64_t end = call->worker ? a->finish[call->worker - 1] : a->clock;
+    if ((frame->elapsed_limit &&
+         end - a->frames[d].began > frame->elapsed_limit) ||
+        (frame->work_limit &&
+         a->result.work - a->frames[d].work_base > frame->work_limit))
+      frame_note(a, call, SG_ACT_FRAME_TIME, completion.byte);
   }
   if (selected_frame(frame, call) && frame->ordered_sweep &&
       a->frames[call->depth].events != call->entry.count)
@@ -6830,6 +6844,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->frame && (rule->frame->elapsed_limit || rule->frame->work_limit) &&
+      !rule->window)
+    return true;
   if (rule->frame &&
       (rule->frame->published || rule->frame->persisted ||
        rule->frame->retired_state) &&
