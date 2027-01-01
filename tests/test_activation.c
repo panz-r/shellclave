@@ -4626,7 +4626,35 @@ static void public_globs_use_bank_values_not_host_files(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void a_quoted_star_is_not_a_fallback(void) {
+  const char *s = "op *.x"
+                  "a.xb.x";
+  unsigned n = 6;
+  shell_source_span_t names[] = {FIELD(6, 3), FIELD(9, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  dir.count = 0;
+  st_policy_t *p = shape("op *");
+  sg_act_form_t f = {.shape = p, .destructive = true};
+  sg_act_rule_t rule = {.check_globs = true, .forms = &f, .count = 1};
+  sg_act_result_t r = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_UNMATCHED &&
+        r.pattern.start == 3);
+  const char *quoted = "op '*.x'";
+  CHECK(sg_act_evaluate(quoted, strlen(quoted), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  dir.count = 1;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  e.glob_options = SHELL_ACT_OFF;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  a_quoted_star_is_not_a_fallback();
   public_globs_use_bank_values_not_host_files();
   pathname_admission_rejects_mixed_expansion();
   failed_glob_is_not_a_nonzero_tool();

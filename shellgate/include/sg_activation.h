@@ -58,6 +58,9 @@ typedef struct {
   /* Borrow a complete immutable settings model when required. An
    * explicit zero model denotes a form outside the monitored family. */
   const sg_act_settings_t *settings;
+  /* True for forms whose own directly expanded operands are destructive.
+   * Unmarked forms are explicitly outside this scope. */
+  bool destructive;
   const st_policy_t *shape;
   /* Optional identity restriction; zero means this contract applies
    * to every resolution of these precise arguments. */
@@ -99,6 +102,7 @@ typedef struct {
   const sg_act_access_t *access;
   const sg_act_helper_t *helper;
   const sg_act_settings_t *settings;
+  bool destructive;
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
@@ -257,6 +261,9 @@ typedef struct {
    * of nonzero approved identities through evaluation. Missing search
    * evidence is unknown. A matched command trie alone never suffices. */
   bool check_tools;
+  /* Require every destructive pathname word to have real matches.
+   * A proved expansion failure does not launch a tool. */
+  bool check_globs;
   bool check_settings; /* Demand explicit models on every reached form. */
   /* Closed set of allowed identity pairs for all declared helper forms.
    * Borrow through evaluation. No field or grant is inferred from names. */
@@ -362,6 +369,7 @@ typedef enum {
   SG_ACT_SOURCE_VERSION,
   SG_ACT_TOOL,
   SG_ACT_SETTINGS,
+  SG_ACT_UNMATCHED,
   SG_ACT_HELPER,
   SG_ACT_FUNCTION,
   SG_ACT_FIXED_BUILTIN,
@@ -389,7 +397,8 @@ typedef struct {
   sg_effect_status_t status;
   shell_dep_error_t analysis;
   sg_act_finding_t finding;
-  uint32_t setting_bits; /* Known violated axes at the witness. */
+  shell_source_span_t pattern; /* Offending pathname word. */
+  uint32_t setting_bits;       /* Known violated axes at the witness. */
   uint64_t helper;     /* With executable, identifies a refused helper pair. */
   uint64_t executable; /* Disallowed external identity for SG_ACT_TOOL. */
   unsigned ordinal;

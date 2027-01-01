@@ -40,7 +40,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->settings != selected->settings || f->helper != selected->helper ||
+         (f->destructive != selected->destructive ||
+          f->settings != selected->settings || f->helper != selected->helper ||
           f->access != selected->access ||
           f->writes_known != selected->writes_known ||
           f->write_fields != selected->write_fields ||
@@ -52,7 +53,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.settings = selected->settings,
+  sg_act_selection_t found = {.destructive = selected->destructive,
+                              .settings = selected->settings,
                               .helper = selected->helper,
                               .access = selected->access,
                               .role = selected->role,
@@ -303,6 +305,15 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (a->rule->check_globs && f.destructive) {
+    for (unsigned j = 0; j < r->glob_count; ++j) {
+      const shell_act_glob_t *g = r->globs + j;
+      if (g->action != SHELL_ACT_MATCHED && a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_UNMATCHED, r->site, r->ordinal);
+        a->result.pattern = g->pattern;
+      }
+    }
+  }
   if (a->rule->check_settings) {
     if (!f.settings)
       return SHELL_DEP_EUNMODELED;
