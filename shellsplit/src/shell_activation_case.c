@@ -202,12 +202,37 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
                                  bool positional, act_op_t *op) {
   const char *s = p->source;
   unsigned at = span.start, end = at + span.length, first = p->used;
-  if (span.length < 3 || s[at++] != '"' || s[--end] != '"')
-    return SHELL_DEP_EUNMODELED;
+  bool quoted = false;
   while (at < end) {
     if (p->used == ACT_WORDS)
       return SHELL_DEP_ETRUNC;
     act_word_t w = {0};
+    if (s[at] == '"') {
+      quoted = !quoted;
+      ++at;
+      continue;
+    }
+    if (!quoted) {
+      if (s[at] == 39) {
+        unsigned begin = ++at;
+        while (at < end && s[at] != 39)
+          ++at;
+        if (at == end)
+          return SHELL_DEP_EUNMODELED;
+        w.bytes = (shell_source_span_t){begin, at - begin};
+        ++at;
+      } else {
+        unsigned begin = at;
+        while (at < end && (shell_ascii_alnum((unsigned char)s[at]) ||
+                            shell_ascii_in("_.:+/-", (unsigned char)s[at])))
+          ++at;
+        if (at == begin)
+          return SHELL_DEP_EUNMODELED;
+        w.bytes = (shell_source_span_t){begin, at - begin};
+      }
+      p->words[p->used++] = w;
+      continue;
+    }
     if (s[at] == '$') {
       ++at;
       bool braces = at < end && s[at] == '{';
@@ -275,8 +300,8 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
         return SHELL_DEP_EUNMODELED;
     } else {
       unsigned start = at;
-      while (at < end && s[at] != '$') {
-        if (s[at] == '"' || s[at] == 92 || s[at] == 96)
+      while (at < end && s[at] != '$' && s[at] != '"') {
+        if (s[at] == 92 || s[at] == 96)
           return SHELL_DEP_EUNMODELED;
         ++at;
       }
@@ -284,6 +309,8 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
     }
     p->words[p->used++] = w;
   }
+  if (quoted || first == p->used)
+    return SHELL_DEP_EUNMODELED;
   op->words = first;
   op->count = p->used - first;
   return SHELL_DEP_OK;

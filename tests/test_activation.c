@@ -31988,7 +31988,20 @@ static void case_modification_domain(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void case_adjacent_fragments(void) {
+  const char *s = "x='a b'; case kind-\"$x\"':'\"$x\" in 'kind-a b:a b') hit "
+                  ";; *) miss ;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
+}
+
 int main(void) {
+  case_adjacent_fragments();
   case_modification_domain();
   case_replacement_components();
   case_trim_components();
