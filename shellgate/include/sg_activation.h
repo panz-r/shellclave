@@ -304,6 +304,9 @@ typedef struct {
   bool durable_backing;
   /* Include entry even when no service change is reached. */
   bool check_entry;
+  /* Required on zero result only. On nonzero, compare rollback bits
+   * against this route's entry, including early exits. */
+  uint64_t publish, rollback;
 } sg_act_service_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -989,6 +992,8 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SERVICE_ROLLBACK,
+  SG_ACT_SERVICE_PUBLISH,
   SG_ACT_SERVICE_BACKING,
   SG_ACT_SERVICE_MISSING,
   SG_ACT_SERVICE_DUPLICATE,
