@@ -9856,7 +9856,49 @@ static void recovery_payload_uses_the_original_stage_not_the_last_group(void) {
   st_policy_free(c);
 }
 
+static void failure_partition_requires_a_real_handler_per_group(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  e.foreground_pipes = true;
+  st_policy_t *a = shape("alpha"), *b = shape("beta"), *c = shape("gamma");
+  sg_act_form_t f[] = {{.shape = a, .raw = 7}, {.shape = b}, {.shape = c}};
+  sg_act_pipeline_rule_t pipes = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .pipeline = &pipes};
+  const char *s;
+  sg_act_result_t r;
+  e.case_dispatch = true;
+  sg_effect_operand_bytes_t subject = {"7", 1};
+  sg_act_handler_t handler = {.subjects = &subject, .count = 1, .member = 1};
+  f[2].handler = &handler;
+  rule.check_handlers = true;
+  pipes.handle_member = 1;
+  pipes.handle_bytes.bits[0] = 128;
+  s = "alpha | beta; case \"${PIPESTATUS[0]}\" in 7) gamma ;; esac";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "alpha | beta; case \"${PIPESTATUS[0]}\" in 7) ;; esac";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_PENDING && r.member == 1 &&
+        r.pipeline_id == 1);
+  s = "alpha | beta; alpha | beta; case \"${PIPESTATUS[0]}\" in 7) gamma ;; "
+      "esac";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_PENDING && r.pipeline_id == 1);
+  s = "set -e; set -o pipefail; alpha | beta; gamma";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_PENDING && r.report.aborted);
+  f[0].raw = 0;
+  s = "alpha | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(c);
+}
+
 int main(void) {
+  failure_partition_requires_a_real_handler_per_group();
   recovery_payload_uses_the_original_stage_not_the_last_group();
   equal_bytes_from_a_tail_or_aggregate_are_not_stage_credit();
   constant_stages_constrain_every_declared_tuple();

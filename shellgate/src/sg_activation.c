@@ -146,7 +146,10 @@ typedef struct {
   struct {
     shell_source_span_t key;
     bool known;
+    shell_source_span_t site;
   } stage_keys[SHELL_ACT_EVENTS];
+  unsigned
+      pending_stage[SHELL_ACT_EVENTS]; /* Producer ordinal -> dynamic group. */
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
@@ -989,6 +992,8 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
         !memcmp(visit->subject, r->source + form->key.start, visit->length);
   }
   if (allowed) {
+    if (visit->stage_producer)
+      a->pending_stage[visit->stage_producer - 1] = 0;
     ++a->result.handlers;
     if (++a->handled[visit->identity] > 1 && a->rule->single_handler &&
         a->result.finding == SG_ACT_CLEAR) {
@@ -1090,6 +1095,15 @@ static shell_dep_error_t close_pipeline(void *opaque,
           return SHELL_DEP_EUNMODELED;
     }
   }
+  if (rule->handle_member) {
+    if (rule->handle_member > run->count || !a->rule->check_handlers)
+      return SHELL_DEP_EUNMODELED;
+    unsigned j = rule->handle_member - 1, request = run->requests[j];
+    unsigned char byte = run->bytes[j];
+    if (request &&
+        (rule->handle_bytes.bits[byte / 64u] & (UINT64_C(1) << (byte % 64u))))
+      a->pending_stage[request - 1] = run->identity;
+  }
   /* Stage outcome rules. */
   return SHELL_DEP_OK;
 }
@@ -1155,6 +1169,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (st != SHELL_DEP_OK)
     return st;
   if (r->stage) {
+    a->stage_keys[r->ordinal].site = r->site;
     a->stage_keys[r->ordinal].known = f.keyed;
     a->stage_keys[r->ordinal].key = f.key;
     if (a->rule->pipeline->check_streams) {
@@ -1528,6 +1543,15 @@ bool sg_act_sources(const shell_act_entry_t *entry, const sg_act_rule_t *rule,
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
   shell_source_span_t site;
+  if (a->rule->pipeline && a->rule->pipeline->handle_member) {
+    for (unsigned j = 0; j < a->result.report.requests; j++) {
+      if (!a->pending_stage[j] || a->result.finding != SG_ACT_CLEAR)
+        continue;
+      note(a, SG_ACT_PIPE_PENDING, a->stage_keys[j].site, j);
+      a->result.pipeline_id = a->pending_stage[j];
+      a->result.member = a->rule->pipeline->handle_member;
+    }
+  }
   if (a->rule->require_setup && a->result.report.setup_failures)
     note(a, SG_ACT_SETUP, a->result.report.failed_action,
          a->result.report.requests);

@@ -431,6 +431,10 @@ typedef struct {
   const sg_act_joint_t
       *tables; /* Nonempty closed site map, instead of joint. */
   size_t table_count;
+  unsigned handle_member; /* If nonzero, selected external results
+                           * require an eligible handler on the exact member's
+                           * status case. */
+  sg_act_outcomes_t handle_bytes;
   bool independent;
   unsigned preserve; /* Nonzero: one-based member whose failures must emerge
                         unchanged. */
@@ -592,6 +596,7 @@ typedef enum {
   SG_ACT_PIPE_OPTION,
   SG_ACT_PIPE_MASK,
   SG_ACT_PIPE_BYTE,
+  SG_ACT_PIPE_PENDING,
   SG_ACT_PIPE_KEY,
   SG_ACT_PIPE_CANCEL,
   SG_ACT_PIPE_SUPPLIER,
