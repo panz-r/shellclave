@@ -633,6 +633,9 @@ typedef struct {
   uint64_t outstanding; /* Maximum outstanding units, not number of keys. */
   bool limit_attempts;
   unsigned attempts; /* Per key across all counted roles. */
+  bool limit_operations;
+  unsigned operations; /* Per-key ceiling on distinct family/token pairs plus
+                          each untagged counted request. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -1489,6 +1492,7 @@ typedef enum {
   SG_ACT_RESOURCE_RETRY,
   SG_ACT_RESOURCE_TOKEN,
   SG_ACT_RESOURCE_PAYLOAD,
+  SG_ACT_RESOURCE_OPERATIONS,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
@@ -1629,6 +1633,7 @@ typedef struct {
   uint64_t outstanding,
       peak_outstanding;   /* Across credited invoice quantities. */
   unsigned peak_attempts; /* Largest counted retry history for a key. */
+  unsigned peak_operations;
   unsigned peak_saved, peak_selected;
   size_t largest_payload;
   unsigned payloads;

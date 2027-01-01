@@ -232,6 +232,7 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     if (q->limit_distinct && result->targeted > q->distinct)
       witness(result, r, row->key, SG_ACT_RESOURCE_DISTINCT, 0);
   }
+  unsigned previous = l->token_count;
   sg_resource_token_t *token = NULL;
   if (x->token) {
     unsigned owner = (unsigned)(row - l->rows);
@@ -246,6 +247,12 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
       witness(result, r, row->key, SG_ACT_RESOURCE_TOKEN, 0);
   }
   if (x->counted) {
+    if (!token || l->token_count != previous) {
+      if (++row->operations > result->peak_operations)
+        result->peak_operations = row->operations;
+      if (q->limit_operations && row->operations > q->operations)
+        witness(result, r, row->key, SG_ACT_RESOURCE_OPERATIONS, 0);
+    }
     if (++row->attempts > result->peak_attempts)
       result->peak_attempts = row->attempts;
     if (q->limit_attempts && row->attempts > q->attempts)
