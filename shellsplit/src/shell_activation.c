@@ -172,6 +172,11 @@ struct shell_act_cursor {
   unsigned offset[SHELL_ACT_FDS + ACT_STEPS + 1];
 };
 typedef struct {
+  shell_act_scan_pos_t pos;
+  shell_source_span_t cluster;
+  unsigned owner;
+} option_cursor_t;
+typedef struct {
   shell_act_cursor_t *cursor;
   const act_program_t *program;
   const shell_act_child_t *child;
@@ -187,11 +192,7 @@ typedef struct {
   shell_act_report_t report;
   act_stack_t stack;
   act_frame_t root;
-  struct {
-    shell_act_scan_pos_t pos;
-    shell_source_span_t cluster;
-    unsigned owner;
-  } scanner;
+  option_cursor_t scanner, saved_parser[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
   act_jobs_t jobs;
   act_registration_t registration;
   unsigned exit_depth, exit_activation;
@@ -1287,6 +1288,16 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         raw = 0;
       }
       goto complete_command;
+    }
+    if (op->kind == ACT_RESET_PARSER) {
+      if (!p->parser || m->worker || m->stage || m->reading)
+        return SHELL_DEP_EUNMODELED;
+      unsigned depth = m->stack.depth;
+      if (op->value && !m->saved_parser[depth].pos.index)
+        m->saved_parser[depth] = m->scanner;
+      m->scanner = (option_cursor_t){.pos = {1, 1}};
+      current = (act_completion_t){0};
+      continue;
     }
     if (op->kind == ACT_OPTIONS) {
       if (!p->parser || m->worker || m->stage || m->reading || !frame)
@@ -2785,6 +2796,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (child.reason != ACT_TERMINATE && child.reason != ACT_IMAGE_ERROR)
         act_unbind(&m->jobs, m->stack.depth);
       unsigned level = m->stack.depth;
+      if (m->saved_parser[level].pos.index) {
+        if ((child.reason != ACT_TERMINATE &&
+             child.reason != ACT_IMAGE_ERROR) ||
+            m->worker)
+          m->scanner = m->saved_parser[level];
+        m->saved_parser[level] = (option_cursor_t){0};
+      }
       if (m->local_flags[level]) {
         if ((child.reason != ACT_TERMINATE &&
              child.reason != ACT_IMAGE_ERROR) ||
@@ -3564,6 +3582,7 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
         return SHELL_DEP_EUNMODELED;
       r.exporting = true;
     } else if (r.assign && !r.local && !r.exporting &&
+               !spelling(s, r.head, "OPTIND") &&
                !spelling(s, r.head, "LC_ALL")) {
       if (!atom(s, w) ||
           (!spelling(s, w, "exec") &&
@@ -3589,7 +3608,8 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
         r.head = (shell_source_span_t){w.start, width};
         if (!identifier(s, r.head) ||
             (!shell_builtin_plain_scalar_name(s + w.start, width) &&
-             !spelling(s, r.head, "LC_ALL") && !spelling(s, r.head, "PATH")))
+             !spelling(s, r.head, "LC_ALL") && !spelling(s, r.head, "PATH") &&
+             !spelling(s, r.head, "OPTIND")))
           return SHELL_DEP_EUNMODELED;
         shell_source_span_t rhs = {w.start + width + 1u, w.length - width - 1u},
                             ref;
@@ -3885,6 +3905,15 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     return SHELL_DEP_EUNMODELED;
   if (r->assign)
     op.kind = r->local ? ACT_LOCAL : ACT_ASSIGN;
+  if ((r->assign || r->save) && spelling(p->source, r->head, "OPTIND")) {
+    if (r->save || r->exporting || r->count != 1 ||
+        r->words[0].role != ACT_LITERAL ||
+        !spelling(p->source, r->words[0].bytes, "1"))
+      return SHELL_DEP_EUNMODELED;
+    op.kind = ACT_RESET_PARSER;
+    op.value = r->local;
+    p->uses_parser = true;
+  }
   if ((r->assign || r->save) && spelling(p->source, r->head, "PATH")) {
     if (r->save)
       return SHELL_DEP_EUNMODELED;

@@ -26252,7 +26252,27 @@ reached_getopts_assigns_actual_values_and_returns_one_only_at_end(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void
+local_cursor_restores_the_parent_cluster_while_global_reset_discards_it(void) {
+  const char *s =
+      "g(){ local OPTIND=1; getopts q x; }; f(){ getopts ab o; g -q; getopts "
+      "ab o; show \"$o\"; OPTIND=1; getopts ab o; show \"$o\"; }; f -abOPTARG?";
+  unsigned n = 130;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.arg[0] == n - 1u && seen.arg[1] == n - 2u &&
+        r.scans == 4 && r.cursor.offset == 2);
+}
+
 int main(void) {
+  local_cursor_restores_the_parent_cluster_while_global_reset_discards_it();
   reached_getopts_assigns_actual_values_and_returns_one_only_at_end();
   option_steps_preserve_cluster_offset_and_argument_occurrence();
   wrapper_and_helper_do_not_share_an_implicit_working_directory();
