@@ -7435,6 +7435,21 @@ static void moves_revoke_one_number_not_the_description(void) {
   CHECK(!f.slot[3].writable && f.slot[4].writable);
 }
 
+static void reopening_the_same_path_is_not_a_copy(void) {
+  shell_act_fds_t f = {0};
+  shell_source_span_t path = FIELD(5, 2);
+  act_fd_open(&f, 1, SHELL_ACT_TRUNCATE, path, 1);
+  CHECK(act_fd_dup(&f, 2, 1));
+  act_fd_open(&f, 1, SHELL_ACT_APPEND, path, 2);
+  CHECK(f.slot[1].origin != f.slot[2].origin &&
+        f.slot[2].mode == SHELL_ACT_TRUNCATE && f.slot[2].path.start == 5 &&
+        f.slot[1].writable && !f.slot[1].readable);
+  act_fd_open(&f, 0, SHELL_ACT_INPUT, path, 3);
+  CHECK(f.slot[0].readable && !f.slot[0].writable);
+  act_fd_open(&f, 3, SHELL_ACT_UPDATE, path, 4);
+  CHECK(f.slot[3].readable && f.slot[3].writable);
+}
+
 static void targets_require_one_exact_scalar(void) {
   act_jobs_t jobs = {0};
   shell_source_span_t a[] = {FIELD(0, 3), FIELD(3, 0)}, out;
@@ -7454,6 +7469,7 @@ static void targets_require_one_exact_scalar(void) {
 
 int main(void) {
   targets_require_one_exact_scalar();
+  reopening_the_same_path_is_not_a_copy();
   moves_revoke_one_number_not_the_description();
   copies_preserve_the_old_handle();
   descriptor_seed_is_a_capability_not_a_read();

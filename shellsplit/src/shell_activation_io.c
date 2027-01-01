@@ -31,6 +31,15 @@ bool act_fd_move(shell_act_fds_t *f, unsigned dst, unsigned src) {
   act_fd_close(f, src);
   return true;
 }
+void act_fd_open(shell_act_fds_t *f, unsigned dst, shell_act_access_t mode,
+                 shell_source_span_t path, unsigned serial) {
+  f->slot[dst] = (shell_act_fd_t){.origin = SHELL_ACT_FDS + serial,
+                                  .path = path,
+                                  .mode = mode,
+                                  .readable = mode == SHELL_ACT_INPUT ||
+                                              mode == SHELL_ACT_UPDATE,
+                                  .writable = mode != SHELL_ACT_INPUT};
+}
 shell_dep_error_t act_fd_target(const act_jobs_t *jobs, const char *s,
                                 act_word_t word, shell_act_args_t args,
                                 shell_source_span_t *out) {

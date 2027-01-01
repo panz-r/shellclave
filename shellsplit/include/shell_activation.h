@@ -87,12 +87,22 @@ typedef struct shell_act_case {
   unsigned char incoming;
   bool status_subject, forced;
 } shell_act_case_t;
-/* A callback snapshot, not evidence of actual reads or writes. Origin
- * zero is closed, 1..10 are independent inherited handles. Greater
- * values name distinct opens on one route, not filesystem objects. */
+typedef enum {
+  SHELL_ACT_INHERITED,
+  SHELL_ACT_INPUT,
+  SHELL_ACT_TRUNCATE,
+  SHELL_ACT_APPEND,
+  SHELL_ACT_UPDATE
+} shell_act_access_t;
 enum { SHELL_ACT_FDS = 10 };
+/* Descriptor state at callback time does not imply a read or write.
+ * Origin zero denotes a closed descriptor. Origins 1 through 10 denote
+ * independent inherited handles. Higher values identify handles within
+ * one route, not filesystem objects. */
 typedef struct {
   unsigned origin;
+  shell_source_span_t path; /* Actual filename bytes, only for opens. */
+  shell_act_access_t mode;
   bool readable, writable;
 } shell_act_fd_t;
 typedef struct {
