@@ -141,6 +141,9 @@ typedef struct {
   shell_act_report_t report;
   act_stack_t stack;
   act_jobs_t jobs;
+  /* One reusable save area. Nested asynchronous submissions are not
+   * admitted; synchronous nested frames see the same worker state. */
+  act_binding_t parent[ACT_OPS];
   unsigned worker;
   unsigned activations[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } act_machine_t;
@@ -183,9 +186,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       act_completion_t child = current;
+      unsigned saved = m->jobs.bindings;
+      memcpy(m->parent, m->jobs.saved, saved * sizeof *m->parent);
       m->worker = token;
       st = walk(m, i, i + 1u, false, NULL, &child);
       m->worker = 0;
+      memcpy(m->jobs.saved, m->parent, saved * sizeof *m->parent);
+      m->jobs.bindings = saved;
       if (st != SHELL_DEP_OK)
         return st;
       st = act_finish(&m->jobs, token, child.byte);

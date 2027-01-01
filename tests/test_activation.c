@@ -1092,7 +1092,34 @@ static void scalar_copy_retains_incoming_binding_and_assignment_zero(void) {
         !seen.count);
 }
 
+static void worker_state_keeps_parent_bytes_after_return(void) {
+  act_program_t p = {
+      .source = "xABq",
+      .definitions = 1,
+      .defs = {{.end = 3}},
+      .entry = 3,
+      .count = 6,
+      .ops = {{.head = FIELD(3, 1), .count = 1},
+              {.kind = ACT_ASSIGN, .head = FIELD(0, 1), .words = 1},
+              {.head = FIELD(3, 1), .count = 1},
+              {.kind = ACT_ASSIGN, .head = FIELD(0, 1), .words = 2},
+              {.kind = ACT_CALL, .background = true},
+              {.head = FIELD(3, 1), .count = 1}},
+      .words = {{.role = ACT_NAMED, .bytes = FIELD(0, 1)},
+                {.bytes = FIELD(2, 1)},
+                {.bytes = FIELD(1, 1)}}};
+  seen_t s = {0};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &s, &report) == SHELL_DEP_OK &&
+        s.arg[0] == 1 && s.arg[1] == 2 && s.arg[2] == 1 && s.workers[0] == 1 &&
+        !s.workers[2]);
+  p.ops[4].background = false;
+  s = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &s, &report) == SHELL_DEP_OK && s.arg[2] == 2);
+}
+
 int main(void) {
+  worker_state_keeps_parent_bytes_after_return();
   scalar_copy_retains_incoming_binding_and_assignment_zero();
   named_fields_compose_with_vector_roles();
   written_bytes_are_not_child_ownership();
