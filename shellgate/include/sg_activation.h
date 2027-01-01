@@ -863,6 +863,9 @@ typedef struct {
    * Positions are unsigned option bytes; NULL demands none. */
   const sg_act_outcomes_t *demand;
   bool single; /* At most one accepted handler per parser event. */
+  const sg_act_outcomes_t
+      *once; /* Selected option bytes may occur once
+              * per activation, including visits after a reset. */
 } sg_act_parser_rule_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option
@@ -1900,6 +1903,7 @@ typedef enum {
   SG_ACT_OPTION_DUPLICATE,
   SG_ACT_OPTION_GUARD,
   SG_ACT_OPTION_DISPATCH,
+  SG_ACT_OPTION_REPEATED,
   SG_ACT_OPTION_HANDLER,
   SG_ACT_OPTION_OMITTED,
   SG_ACT_PARSER_INCOMPLETE,

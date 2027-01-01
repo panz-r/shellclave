@@ -27115,7 +27115,50 @@ static void forced_case_fallthrough_is_not_an_option_match(void) {
   st_policy_free(z);
 }
 
+static void
+one_shot_option_is_not_rearmed_by_a_second_reset_in_the_same_call(void) {
+  const char *s = "f(){ local OPTIND=1 o; while getopts q o; do quiet; done; "
+                  "}; f -q; f -qOPTARG?";
+  unsigned n = 71;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  e.case_dispatch = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("quiet"), *b = shape("emit *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = p}, {.shape = b, .key = 1}, {.shape = z}};
+  sg_act_parser_rule_t policy = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .parser = &policy};
+  sg_act_companion_t action = {.option = 'q'};
+  f[0].companion = &action;
+  sg_act_outcomes_t demand = {{0}};
+  demand.bits[1] = UINT64_C(1) << ('q' - 64);
+  policy.demand = &demand;
+  policy.once = &demand;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.handled_options == 2);
+  s = "f(){ while getopts q o; do quiet; done; }; f -qqOPTARG?";
+  n = 48;
+  parser.optarg.start = n;
+  parser.question.start = n + 6;
+  e.bank_size = strlen(s);
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_OPTION_REPEATED);
+  s = "getopts q o -q; quiet; OPTIND=1; getopts q o -q; quietOPTARG?";
+  n = 54;
+  parser.optarg.start = n;
+  parser.question.start = n + 6;
+  e.bank_size = strlen(s);
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_OPTION_REPEATED);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  one_shot_option_is_not_rearmed_by_a_second_reset_in_the_same_call();
   forced_case_fallthrough_is_not_an_option_match();
   an_unrelated_true_condition_cannot_authorize_option_handling();
   retry_after_failure_can_settle_but_two_commits_cannot();

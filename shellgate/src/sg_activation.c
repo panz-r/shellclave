@@ -287,6 +287,7 @@ typedef struct {
     shell_source_span_t site;
   } due_option[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
   uint64_t retired_scans[ACT_STEPS / 64];
+  sg_act_outcomes_t parsed_bytes[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
                  unsigned ordinal) {
@@ -2950,6 +2951,13 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
   else
     a->partial_scans[k] |= bit;
   unsigned depth = call ? call->depth : 0u;
+  if (!v->step.raw && q->once && permits_byte(q->once, v->step.option)) {
+    unsigned j = v->step.option / 64u;
+    uint64_t one = UINT64_C(1) << (v->step.option % 64u);
+    if (a->parsed_bytes[depth].bits[j] & one)
+      note(a, SG_ACT_OPTION_REPEATED, v->site, v->ordinal);
+    a->parsed_bytes[depth].bits[j] |= one;
+  }
   if (a->due_option[depth].id)
     note(a, SG_ACT_OPTION_OMITTED, a->due_option[depth].site,
          a->due_option[depth].ordinal);
@@ -3865,6 +3873,7 @@ static void parser_close(audit_t *a, const shell_act_call_t *call,
   if (!q || (call && (call->worker || call->shell)) || !parser_owner(q, call))
     return;
   unsigned d = call ? call->depth : 0;
+  a->parsed_bytes[d] = (sg_act_outcomes_t){0};
   if (a->due_option[d].id) {
     note(a, SG_ACT_OPTION_OMITTED, a->due_option[d].site,
          a->due_option[d].ordinal);
