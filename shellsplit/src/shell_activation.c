@@ -1237,6 +1237,8 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     if (init != SHELL_DEP_OK)
       return init;
   }
+  m.jobs.initial = p->initial;
+  m.jobs.initial_count = p->initial_count;
   for (unsigned i = 0; i < p->initial_count; ++i) {
     const shell_act_initial_t *seed = p->initial + i;
     if (!seed->absent)

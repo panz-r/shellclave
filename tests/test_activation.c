@@ -10056,7 +10056,46 @@ static void complete_paths_report_intermediate_group_outcomes(void) {
   st_policy_free(c);
 }
 
+static void absence_uses_name_identity_not_spelling_position(void) {
+  const char *s = "XYYXval";
+  shell_act_initial_t seed = {.name = FIELD(0, 1), .absent = true};
+  act_jobs_t jobs = {.initial = &seed, .initial_count = 1};
+  act_word_t ref = {.role = ACT_NAMED, .bytes = FIELD(3, 1)};
+  bool present = true;
+  CHECK(act_presence(&jobs, s, ref, (shell_act_args_t){0}, false, &present) ==
+            SHELL_DEP_OK &&
+        !present);
+  ref.bytes = FIELD(1, 1);
+  CHECK(act_presence(&jobs, s, ref, (shell_act_args_t){0}, false, &present) ==
+        SHELL_DEP_EUNMODELED);
+  CHECK(act_store(&jobs, s,
+                  (act_binding_t){.name = FIELD(3, 1), .value = FIELD(4, 3)}) ==
+        SHELL_DEP_OK);
+  ref.bytes = FIELD(0, 1);
+  CHECK(act_presence(&jobs, s, ref, (shell_act_args_t){0}, true, &present) ==
+            SHELL_DEP_OK &&
+        present);
+}
+
+static void positional_presence_respects_empty_and_missing(void) {
+  shell_source_span_t fields[] = {FIELD(0, 0), FIELD(0, 1)};
+  act_jobs_t jobs = {0};
+  act_word_t ref = {.role = ACT_INDEX, .index = 1};
+  shell_act_args_t args = {fields, 2};
+  bool p;
+  CHECK(act_presence(&jobs, "A", ref, args, false, &p) == SHELL_DEP_OK && p);
+  CHECK(act_presence(&jobs, "A", ref, args, true, &p) == SHELL_DEP_OK && !p);
+  ref.index = 2;
+  CHECK(act_presence(&jobs, "A", ref, args, true, &p) == SHELL_DEP_OK && p);
+  args.count = 1;
+  CHECK(act_presence(&jobs, "A", ref, args, false, &p) == SHELL_DEP_OK && !p);
+  ref.index = 0;
+  CHECK(act_presence(&jobs, "A", ref, args, false, &p) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  positional_presence_respects_empty_and_missing();
+  absence_uses_name_identity_not_spelling_position();
   complete_paths_report_intermediate_group_outcomes();
   shared_reads_do_not_erase_a_later_write_conflict();
   prelaunch_outputs_are_not_lost_on_setup_failure();

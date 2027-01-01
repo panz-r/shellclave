@@ -281,6 +281,8 @@ typedef struct {
     uint32_t writers;
     unsigned char completion;
   } pipe;
+  const shell_act_initial_t *initial;
+  unsigned initial_count;
   act_binding_t saved[ACT_OPS];
   unsigned bindings;
   unsigned issued, peak;
@@ -647,4 +649,9 @@ bool act_pipe_link(const char *s, unsigned pos, unsigned end, bool *both,
 shell_dep_error_t act_pipe_group(act_program_t *p, unsigned first,
                                  act_link_t incoming, bool negated)
     SHELL_NONNULL(1);
+
+shell_dep_error_t act_presence(const act_jobs_t *jobs, const char *s,
+                               act_word_t ref, shell_act_args_t args,
+                               bool nonempty, bool *present)
+    SHELL_NONNULL(1, 2, 6);
 #endif
