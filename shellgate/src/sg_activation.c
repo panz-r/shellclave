@@ -280,7 +280,7 @@ typedef struct {
   uint16_t last_failure[ACT_STEPS + 1];
   evidence_t evidence[2 * SHELL_ACT_EVENTS];
   unsigned evidence_count;
-  uint16_t counted_credit[ACT_STEPS + 1];
+  uint16_t counted_attempts[ACT_STEPS + 1], counted_credit[ACT_STEPS + 1];
   uint16_t events[ACT_STEPS + 1], successes[ACT_STEPS + 1];
   saved_t stack[SHELL_ACT_EVENTS];
   attempt_t inventory[2 * SHELL_ACT_EVENTS];
@@ -1131,6 +1131,9 @@ static shell_dep_error_t counter_request(audit_t *a,
     counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_SCOPE);
   if (q->credit && f->alternative)
     return SHELL_DEP_EUNMODELED;
+  unsigned attempts = ++a->counted_attempts[v->id];
+  if (q->attempts && attempts > q->attempts)
+    counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_LIMIT);
   if (permits_byte(q->credit, f->raw))
     ++a->counted_credit[v->id];
   if (q->key_is_counter && !f->keyed)

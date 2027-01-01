@@ -1518,9 +1518,9 @@ typedef struct {
   bool current_cell; /* Same watched sparse cell version at use. */
   bool same_activation,
       same_shell; /* Constrain selected pass_event requests. */
-  /* Require accepted completions in each selected body.
-   * NULL credit accepts any raw result. */
-  unsigned minimum_credit;
+  /* Limits apply to pass_event attempts and accepted completions
+   * within each selected body. NULL credit accepts any raw result. */
+  unsigned attempts, minimum_credit;
   const sg_act_outcomes_t *credit;
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
@@ -2325,6 +2325,7 @@ typedef enum {
   SG_ACT_COUNTER_REVISED,
   SG_ACT_COUNTER_SCOPE,
   SG_ACT_COUNTER_CREDIT,
+  SG_ACT_COUNTER_LIMIT,
   SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,
