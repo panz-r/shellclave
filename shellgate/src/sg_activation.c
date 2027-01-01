@@ -3166,6 +3166,20 @@ static shell_dep_error_t require_capture(audit_t *a,
       return SHELL_DEP_OK;
     }
   }
+  if (use->guarded) {
+    const shell_act_decision_t *d = r->decision;
+    while (d && d->matched != ref->identity)
+      d = d->outer;
+    if (!d) {
+      note(a, SG_ACT_CAPTURE_CONTROL, r->site, r->ordinal);
+      return SHELL_DEP_OK;
+    }
+  }
+  if (use->dispatched && (!r->dispatch || r->dispatch->forced ||
+                          r->dispatch->matched != ref->identity)) {
+    note(a, SG_ACT_CAPTURE_CONTROL, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
   ++a->result.capture_uses;
   return SHELL_DEP_OK;
 }

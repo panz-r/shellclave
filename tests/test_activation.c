@@ -27965,7 +27965,32 @@ static void prior_iteration_cannot_supply_current_pass(void) {
   st_policy_free(z);
 }
 
+static void unrelated_guard_cannot_authorize_saved_invoice(void) {
+  const char *s = "if [[ inv42 =~ inv([0-9]+) ]]; then n=${BASH_REMATCH[1]}; "
+                  "case \"$n\" in 42) bill \"$n\";; esac; fi; if [[ zone42 =~ "
+                  "zone([0-9]+) ]]; then bill \"$n\"; fi";
+  unsigned n = strlen(s);
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *b = shape("bill *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  f[0].match_use = &use;
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+  rule.matches = &spec;
+  use.guarded = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_CAPTURE_CONTROL && got.capture_uses == 1);
+  use.dispatched = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).capture_uses == 1);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  unrelated_guard_cannot_authorize_saved_invoice();
   prior_iteration_cannot_supply_current_pass();
   dynamic_frame_ownership_excludes_caller_and_nested_shell();
   first_and_latest_are_dynamic_not_lexical();
