@@ -23844,6 +23844,17 @@ TEST(read_later_targets_exclude_first_field) {
   pass_count++;
 }
 
+TEST(lowered_loop_registry_report) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in x; do alias -p >listing; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "listing") >= 0);
+  ASSERT(parse("for i in x; do alias x=y; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_readonly_hash_listing) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do hash -l >out; done", &graph) == SHELL_DEP_OK);
@@ -49279,6 +49290,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_open_file_limit_query_with_selection);
   RUN(lowered_loop_nullglob_query);
   RUN(read_later_targets_exclude_first_field);
+  RUN(lowered_loop_registry_report);
   RUN(lowered_loop_readonly_hash_listing);
   RUN(lowered_loop_readonly_history_count);
   RUN(lowered_loop_readonly_history);
