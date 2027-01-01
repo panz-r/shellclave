@@ -1505,9 +1505,19 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           selected[j] = p->words[op->words + j].bytes;
         act_completion_t joined;
         uint32_t prior = m->jobs.live;
-        if (op->next_job)
-          st = next_completion(&m->jobs, prior, &joined);
-        else
+        uint32_t eligible = 0;
+        if (op->next_job) {
+          if (!op->count)
+            eligible = prior;
+          for (unsigned j = 0; j < op->count; ++j) {
+            unsigned token;
+            st = act_select_job(&m->jobs, p->source, selected[j], &token);
+            if (st)
+              return st;
+            eligible |= UINT32_C(1) << (token - 1);
+          }
+          st = next_completion(&m->jobs, eligible, &joined);
+        } else
           st = act_wait_boundary(&m->jobs, p->source, selected, op->count,
                                  &joined);
         if (st != SHELL_DEP_OK)
@@ -1521,7 +1531,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         m->report.last_join =
             (shell_act_join_t){.site = op->site,
                                .next = op->next_job,
-                               .eligible = op->next_job ? prior : 0,
+                               .eligible = eligible,
                                .owner = joined.joined,
                                .raw = joined.byte,
                                .retired = prior & ~m->jobs.live};
@@ -3412,8 +3422,6 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       if (function)
         return SHELL_DEP_EUNMODELED;
       if (r->next_job) {
-        if (r->count)
-          return SHELL_DEP_EUNMODELED;
         op.next_job = true;
         p->uses_next = true;
       }
