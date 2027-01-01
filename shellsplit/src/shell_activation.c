@@ -197,6 +197,32 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (op->negated)
       context.tested = true;
     unsigned char raw = op->value;
+    if (op->kind == ACT_ASSIGN) {
+      const act_word_t *rhs = p->words + op->words;
+      act_binding_t b = {.name = op->head};
+      if (rhs->role == ACT_NAMED) {
+        const act_binding_t *source =
+            act_lookup(&m->jobs, p->source, rhs->bytes);
+        if (!source)
+          return SHELL_DEP_EUNMODELED;
+        b = *source;
+        b.name = op->head;
+      } else {
+        act_values_t expanded;
+        shell_dep_error_t st = act_expand_bound(&m->jobs, p->source, rhs, 1,
+                                                args, iterator, &expanded);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (expanded.count != 1)
+          return SHELL_DEP_EUNMODELED;
+        b.value = expanded.fields[0];
+      }
+      shell_dep_error_t st = act_store(&m->jobs, p->source, b);
+      if (st != SHELL_DEP_OK)
+        return st;
+      current = (act_completion_t){0};
+      continue;
+    }
     if (op->kind == ACT_WAIT || op->kind == ACT_SAVE_JOB) {
       if (m->worker || m->stack.depth)
         return SHELL_DEP_EUNMODELED;

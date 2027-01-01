@@ -1068,7 +1068,32 @@ static void named_fields_compose_with_vector_roles(void) {
   CHECK(act_expand_bound(&t, s, w, 2, a, NULL, &v) == SHELL_DEP_EUNMODELED);
 }
 
+static void scalar_copy_retains_incoming_binding_and_assignment_zero(void) {
+  act_program_t p = {
+      .source = "xyABq",
+      .count = 5,
+      .ops =
+          {{.kind = ACT_ASSIGN, .head = FIELD(0, 1)},
+           {.kind = ACT_ASSIGN, .head = FIELD(1, 1), .words = 1},
+           {.kind = ACT_ASSIGN, .head = FIELD(0, 1), .words = 2},
+           {.head = FIELD(4, 1), .words = 3, .count = 1, .incoming = ACT_AND},
+           {.kind = ACT_ASSIGN, .head = FIELD(1, 1)}},
+      .words = {{.bytes = FIELD(2, 1)},
+                {.role = ACT_NAMED, .bytes = FIELD(0, 1)},
+                {.bytes = FIELD(3, 1)},
+                {.role = ACT_NAMED, .bytes = FIELD(1, 1)}}};
+  seen_t seen = {.status = {13}};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.arg[0] == 2 && !report.status);
+  p.ops[0].kind = ACT_FIXED;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_EUNMODELED &&
+        !seen.count);
+}
+
 int main(void) {
+  scalar_copy_retains_incoming_binding_and_assignment_zero();
   named_fields_compose_with_vector_roles();
   written_bytes_are_not_child_ownership();
   only_complete_routes_supply_normal_and_exit_sets();
