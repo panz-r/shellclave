@@ -4182,6 +4182,47 @@ static void local_export_has_a_dynamic_extent(void) {
   st_policy_free(p);
 }
 
+static void alternative_profiles_prove_only_common_axes(void) {
+  sg_act_delta_t values[] = {{.mask = 7, .on = 5}, {.mask = 11, .on = 1}};
+  sg_act_delta_t joined = sg_act_consensus(values, 2);
+  CHECK(joined.mask == 15 && joined.on == 1 && joined.unknown == 12);
+  values[1].unknown = 2;
+  values[1].on = 0;
+  joined = sg_act_consensus(values, 2);
+  CHECK(joined.unknown == 15 && !joined.on);
+}
+
+static void closed_profile_alternatives(void) {
+  st_policy_t *p = shape("fetch *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  sg_act_choice_t choices[] = {{{"yes", 3}, {.mask = 3, .on = 3}},
+                               {{"no", 2}, {.mask = 3}}};
+  sg_act_values_t map = {.choices = choices, .count = 2, .footprint = 3};
+  sg_act_option_t option = {
+      .word = {"--mode", 6}, .values = &map, .equals = true};
+  cfg.options = &option;
+  cfg.option_count = 1;
+  sg_act_delta_t fallback[] = {{.mask = 3, .on = 3}, {.mask = 3, .on = 1}};
+  map.fallback = fallback;
+  map.fallback_count = 2;
+  const char *s = "fetch '--mode=custom'";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  s = "fetch '--mode=yes'";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  fallback[1].on = 3;
+  s = "fetch '--mode=custom'";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  fallback[0].on = fallback[1].on = 2;
+  s = "fetch '--mode=custom'";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 1);
+  st_policy_free(p);
+}
+
 static void short_index_is_scoped_and_demand_driven(void) {
   st_policy_t *p = shape("fetch *");
   sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
@@ -4211,6 +4252,8 @@ static void short_index_is_scoped_and_demand_driven(void) {
 
 int main(void) {
   short_index_is_scoped_and_demand_driven();
+  closed_profile_alternatives();
+  alternative_profiles_prove_only_common_axes();
   local_export_has_a_dynamic_extent();
   unset_removes_both_value_and_export_credit();
   command_prefix_wins_only_at_its_own_launch();

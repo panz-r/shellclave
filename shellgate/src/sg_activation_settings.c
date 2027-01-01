@@ -42,9 +42,17 @@ shell_dep_error_t sg_act_decode(const sg_act_values_t *map, const char *key,
       return SHELL_DEP_EUNMODELED;
     match = row;
   }
-  *out = match ? match->delta
-               : (sg_act_delta_t){.mask = map->footprint,
-                                  .unknown = map->footprint};
+  if (match)
+    *out = match->delta;
+  else if (map->fallback_count) {
+    if (map->fallback_count > SG_EFFECT_MAX_RULES)
+      return SHELL_DEP_ETRUNC;
+    sg_act_delta_t join = sg_act_consensus(map->fallback, map->fallback_count);
+    if (join.mask & ~map->footprint)
+      return SHELL_DEP_EUNMODELED;
+    *out = join;
+  } else
+    *out = (sg_act_delta_t){.mask = map->footprint, .unknown = map->footprint};
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t scan(const shell_act_request_t *r,
@@ -202,5 +210,17 @@ shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
                  SG_EFFECT_UNKNOWN
              ? SHELL_DEP_EUNMODELED
              : SHELL_DEP_OK;
+}
+sg_act_delta_t sg_act_consensus(const sg_act_delta_t *values, size_t count) {
+  uint32_t mask = 0, on = UINT32_MAX, off = UINT32_MAX;
+  for (size_t j = 0; j < count; ++j) {
+    const sg_act_delta_t *d = values + j;
+    uint32_t known = d->mask & ~d->unknown;
+    mask |= d->mask;
+    on &= known & d->on;
+    off &= known & ~d->on;
+  }
+  return (sg_act_delta_t){
+      .mask = mask, .on = on & mask, .unknown = mask & ~(on | off)};
 }
 /* Setting transfers. */

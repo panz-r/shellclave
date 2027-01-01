@@ -122,6 +122,10 @@ typedef struct {
   const sg_act_choice_t *choices;
   size_t count;
   uint32_t footprint;
+  /* Optional exhaustive alternatives for every unlisted input.
+   * A zero count retains the opaque footprint, not an empty write. */
+  const sg_act_delta_t *fallback;
+  size_t fallback_count;
 } sg_act_values_t;
 /* One exact option spelling (including dash). Its delta is written
  * into the explicit layer when the option occurs. */

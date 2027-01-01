@@ -92,4 +92,8 @@ shell_dep_error_t sg_act_decode(const sg_act_values_t *map, const char *key,
 shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
                                        const sg_act_settings_t *spec,
                                        uint32_t *bad) SHELL_NONNULL(1, 2, 3);
+/* Meet of mutually exclusive deltas before their destination is
+ * known. A possible no-write cannot masquerade as a definite write. */
+sg_act_delta_t sg_act_consensus(const sg_act_delta_t *values, size_t count)
+    SHELL_NONNULL(1);
 #endif
