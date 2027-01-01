@@ -33945,7 +33945,34 @@ static void exit_result_freshness(void) {
   }
 }
 
+static void exit_write_views(void) {
+  const char *s = "x=A; trap \"ack $x\" EXIT; trap - EXIT";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("ack *");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_exit_rule_t policy = {0};
+  rule.exit_rule = &policy;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  const char *other_world = "x=B; trap \"ack $x\" EXIT; trap - EXIT";
+  sg_act_world_t left = {s, strlen(s), &e, &rule},
+                 right = {other_world, strlen(other_world), &e, &rule};
+  sg_act_view_t view = {.install_steps = true};
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_NO_MATCH);
+  view.install_values = true;
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_MATCH);
+  view.install_values = false;
+  right.source = "trap - EXIT";
+  right.length = strlen(right.source);
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_MATCH);
+  view.budget = 1;
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_write_views();
   exit_result_freshness();
   exit_result_family();
   exit_dedicated_forms();

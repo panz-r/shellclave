@@ -2702,6 +2702,10 @@ typedef struct {
    * and retirement in order. result_keys adds actual nonempty producer
    * keys. Observation is not defined with private worker schedules. */
   bool result_steps, result_keys;
+  /* With exit_rule: project every mutation in order including reset
+   * or ignore. Compare head and word layout, not source offsets.
+   * install_values also observes each literal or frozen value. */
+  bool install_steps, install_values;
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;

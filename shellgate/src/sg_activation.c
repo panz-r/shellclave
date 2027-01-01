@@ -5512,6 +5512,28 @@ static shell_dep_error_t audit_install(void *opaque,
     }
     check_pledges(a, t->site, t->requests);
   }
+  if (a->trace &&
+      (a->trace->view->install_steps || a->trace->view->install_values)) {
+    unsigned stamp[] = {(unsigned)t->kind, t->words, t->captured, t->late,
+                        t->vectors};
+    shell_dep_error_t st = sg_trace_put(a->trace, 62, stamp, sizeof stamp);
+    if (st)
+      return st;
+    if (t->kind == SHELL_ACT_TRAP_INSTALL) {
+      st = sg_trace_put(a->trace, 63, a->bank + t->command.start,
+                        t->command.length);
+      if (st)
+        return st;
+      if (a->trace->view->install_values)
+        for (unsigned j = 0; j < t->words; ++j)
+          if (!(t->late & (1u << j))) {
+            shell_source_span_t key = slots[j].registered;
+            st = sg_trace_put(a->trace, 64, a->bank + key.start, key.length);
+            if (st)
+              return st;
+          }
+    }
+  }
   a->armed = t->kind == SHELL_ACT_TRAP_INSTALL;
   return SHELL_DEP_OK;
 }
@@ -6535,6 +6557,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     return result;
   if (trace && (trace->view->result_steps || trace->view->result_keys) &&
       (!rule->required_family || entry->fixed_jobs))
+    return result;
+  if (trace && (trace->view->install_steps || trace->view->install_values) &&
+      (!rule->exit_rule || !entry->exit_actions))
     return result;
   if (trace && (trace->view->fill_shapes || trace->view->input_values) &&
       !rule->queue)
