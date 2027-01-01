@@ -404,4 +404,8 @@ shell_dep_error_t act_initial_check(const char *s, size_t size,
 shell_dep_error_t act_export(act_jobs_t *state, const char *source,
                              shell_source_span_t name, bool enabled)
     SHELL_NONNULL(1, 2);
+
+shell_dep_error_t act_directory_check(const char *source, size_t size,
+                                      const shell_act_directory_t *dir)
+    SHELL_NONNULL(1, 3);
 #endif

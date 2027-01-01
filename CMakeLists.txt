@@ -134,6 +134,7 @@ set(SHELLSPLIT_SOURCES
   shellsplit/src/shell_flow_queries.c
   shellsplit/src/shell_records.c
   shellsplit/src/shell_activation.c
+  shellsplit/src/shell_activation_paths.c
   shellsplit/src/shell_flow_dominators.c
   shellsplit/src/shell_expand.c
   shellsplit/src/shell_heredoc.c

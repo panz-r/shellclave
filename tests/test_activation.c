@@ -4441,7 +4441,21 @@ static void tls_requires_peer_and_name_on_effective_routes(void) {
   st_policy_free(p);
 }
 
+static void directory_requires_exact_sorted_names(void) {
+  const char *s = "aab.bc";
+  shell_source_span_t names[] = {FIELD(0, 1), FIELD(1, 2), FIELD(4, 2)};
+  shell_act_directory_t dir = {.names = names, .count = 3};
+  CHECK(act_directory_check(s, 6, &dir) == SHELL_DEP_OK);
+  names[1] = names[0];
+  CHECK(act_directory_check(s, 6, &dir) == SHELL_DEP_EUNMODELED);
+  names[1] = FIELD(3, 1);
+  CHECK(act_directory_check(s, 6, &dir) == SHELL_DEP_EUNMODELED);
+  names[1].length = UINT32_MAX;
+  CHECK(act_directory_check(s, 6, &dir) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  directory_requires_exact_sorted_names();
   tls_requires_peer_and_name_on_effective_routes();
   settings_cost_never_truncates_to_success();
   short_index_is_scoped_and_demand_driven();

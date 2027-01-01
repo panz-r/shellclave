@@ -22,6 +22,14 @@ shell_dep_error_t shell_act_slice(shell_act_args_t args, int offset,
                                   shell_act_args_t *out) SHELL_NONNULL(5);
 
 typedef struct shell_act_environment shell_act_environment_t;
+/* Complete immutable listing, strictly increasing in byte order.
+ * Each entry borrows one span in the source bank. Omit . and ..
+ * but include hidden entries. NULL names only for an empty listing.
+ * Stability and completeness are supplied facts, not runtime checks. */
+typedef struct {
+  const shell_source_span_t *names;
+  unsigned count;
+} shell_act_directory_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
  * under an explicit invocation contract, or return EUNMODELED. This
