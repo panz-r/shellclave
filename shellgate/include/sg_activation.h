@@ -535,6 +535,9 @@ typedef struct {
   bool journal; /* At successful exit require the entire selected transcript to
                    equal the immutable queue. Requires stream.external. Byte
                    equality is independent of delivery identity. */
+  bool journal_ack; /* Require the exact inclusive byte prefix before every ACK
+                       attempt, even if the request fails. Requires
+                       stream.external. */
 } sg_act_queue_t;
 typedef enum {
   SG_ACT_ROW_DELIVER,
@@ -1280,6 +1283,7 @@ typedef enum {
   SG_ACT_QUEUE_LOG,
   SG_ACT_QUEUE_BYTES,
   SG_ACT_QUEUE_JOURNAL,
+  SG_ACT_QUEUE_PREFIX,
   SG_ACT_QUEUE_SOURCE,
   SG_ACT_QUEUE_REOPEN,
   SG_ACT_QUEUE_DRAIN,

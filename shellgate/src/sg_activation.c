@@ -2290,6 +2290,14 @@ static shell_dep_error_t delivery_event(audit_t *a,
       return SHELL_DEP_OK;
     }
     if (d->action == SG_ACT_ROW_ACK) {
+      if (a->rule->queue->journal_ack &&
+          (a->journal_diff ||
+           a->result.emitted != a->domain->end[number - 1]) &&
+          a->result.finding == SG_ACT_CLEAR) {
+        a->result.row = number;
+        note(a, SG_ACT_QUEUE_PREFIX, r->site, r->ordinal);
+        return SHELL_DEP_OK;
+      }
       uint64_t prefix = UINT64_MAX >> (64u - number);
       if (a->rule->queue->retire_once && !(prefix & ~a->result.acknowledged))
         note(a, SG_ACT_QUEUE_REPLAY, r->site, r->ordinal);
@@ -3476,7 +3484,9 @@ static void audit_print(void *opaque, const act_print_t *event) {
     }
   }
   uint64_t offset = a->result.emitted;
-  if (a->rule->queue && a->rule->queue->journal && bytes->length) {
+  if (a->rule->queue &&
+      (a->rule->queue->journal || a->rule->queue->journal_ack) &&
+      bytes->length) {
     shell_record_bytes_t input = a->domain->input;
     if (offset > input.length || bytes->length > input.length - offset ||
         memcmp(input.data + offset, bytes->bytes, bytes->length))
@@ -3756,7 +3766,7 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
   return SHELL_DEP_OK;
 }
 static bool missing_ledger(const sg_act_rule_t *rule) {
-  if (rule->queue && rule->queue->journal &&
+  if (rule->queue && (rule->queue->journal || rule->queue->journal_ack) &&
       (!rule->stream || !rule->stream->external))
     return true;
   if (rule->stream && rule->stream->required_columns) {
