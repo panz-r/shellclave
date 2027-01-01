@@ -12921,7 +12921,24 @@ static void saved_predicates_preserve_numeric_string_and_error_results(void) {
   CHECK(seen.count == 4 && r.status == 2);
 }
 
+static void immediate_status_test_is_not_a_saved_or_previous_guard(void) {
+  const char *s = "alpha; if [ \"$?\" -eq 7 ]; then beta; test \"$?\" -gt 3 && "
+                  "gamma; fi; test \"$?\" = \"${?}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  seen.status[0] = 7;
+  seen.status[1] = 4;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && !r.status);
+}
+
 int main(void) {
+  immediate_status_test_is_not_a_saved_or_previous_guard();
   saved_predicates_preserve_numeric_string_and_error_results();
   saved_transfer_traverses_two_loop_owners();
   status_shift_handles_zero_and_failure_atomically();

@@ -276,7 +276,7 @@ static shell_dep_error_t test_fields(const act_field_t *, unsigned,
 static shell_dep_error_t test_words(const act_machine_t *m, const act_op_t *op,
                                     shell_act_args_t args,
                                     const shell_source_span_t *iterator,
-                                    unsigned char *raw) {
+                                    unsigned char prior, unsigned char *raw) {
   const act_program_t *p = m->program;
   act_field_t fields[SHELL_ACT_ARGS] = {0};
   act_subject_t numbers[SHELL_ACT_ARGS];
@@ -292,10 +292,11 @@ static shell_dep_error_t test_words(const act_machine_t *m, const act_op_t *op,
     const act_binding_t *b = word.role == ACT_NAMED
                                  ? act_lookup(&m->jobs, p->source, word.bytes)
                                  : NULL;
-    if (b && b->kind == ACT_BIND_RESULT) {
+    if (word.role == ACT_RESULT || (b && b->kind == ACT_BIND_RESULT)) {
       if (n == SHELL_ACT_ARGS)
         return SHELL_DEP_ETRUNC;
-      act_status_subject(b->result.byte, numbers + n);
+      act_status_subject(word.role == ACT_RESULT ? prior : b->result.byte,
+                         numbers + n);
       fields[n] = (act_field_t){numbers[n].bytes, numbers[n].length};
       ++n;
       continue;
@@ -1182,7 +1183,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     } else if (op->kind == ACT_GLOB_TEST) {
       raw = (m->options & op->value) == op->value ? 0u : 1u;
     } else if (op->kind == ACT_TEST) {
-      shell_dep_error_t st = test_words(m, op, args, iterator, &raw);
+      shell_dep_error_t st =
+          test_words(m, op, args, iterator, current.byte, &raw);
       if (st != SHELL_DEP_OK)
         return st;
     } else if (op->kind == ACT_ARITY_COMPARE) {
@@ -1955,6 +1957,10 @@ static shell_dep_error_t read_request(bool results, bool patterns, bool choices,
         }
         if (!job_ref(s, w, false, &r.words[r.count].bytes))
           return SHELL_DEP_EUNMODELED;
+      } else if (results &&
+                 (spelling(s, r.head, "test") || spelling(s, r.head, "[")) &&
+                 (spelling(s, w, "\"$?\"") || spelling(s, w, "\"${?}\""))) {
+        r.words[r.count].role = ACT_RESULT;
       } else if ((spelling(s, r.head, "test") || spelling(s, r.head, "[")) &&
                  (spelling(s, w, "=") || spelling(s, w, "!=") ||
                   spelling(s, w, "==") || spelling(s, w, "]") ||
@@ -2380,7 +2386,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   for (unsigned i = 0; i < r->count; ++i) {
     if (r->words[i].role == ACT_RESULT) {
-      if (!p->results || (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL))
+      if (!p->results || (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
+                          op.kind != ACT_TEST))
         return SHELL_DEP_EUNMODELED;
     } else if (r->words[i].role == ACT_CHOICE) {
       if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
