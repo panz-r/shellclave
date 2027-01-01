@@ -292,10 +292,13 @@ static shell_dep_error_t test_words(const act_machine_t *m, const act_op_t *op,
     const act_binding_t *b = word.role == ACT_NAMED
                                  ? act_lookup(&m->jobs, p->source, word.bytes)
                                  : NULL;
-    if (word.role == ACT_RESULT || (b && b->kind == ACT_BIND_RESULT)) {
+    if (word.role == ACT_COUNT || word.role == ACT_RESULT ||
+        (b && b->kind == ACT_BIND_RESULT)) {
       if (n == SHELL_ACT_ARGS)
         return SHELL_DEP_ETRUNC;
-      act_status_subject(word.role == ACT_RESULT ? prior : b->result.byte,
+      act_status_subject(word.role == ACT_COUNT    ? (unsigned char)args.count
+                         : word.role == ACT_RESULT ? prior
+                                                   : b->result.byte,
                          numbers + n);
       fields[n] = (act_field_t){numbers[n].bytes, numbers[n].length};
       ++n;
@@ -1961,6 +1964,10 @@ static shell_dep_error_t read_request(bool results, bool patterns, bool choices,
         if (!job_ref(s, w, false, &r.words[r.count].bytes))
           return SHELL_DEP_EUNMODELED;
       } else if (results &&
+                 (spelling(s, r.head, "test") || spelling(s, r.head, "[")) &&
+                 (spelling(s, w, "\"$#\"") || spelling(s, w, "\"${#}\""))) {
+        r.words[r.count].role = ACT_COUNT;
+      } else if (results &&
                  (spelling(s, r.head, "return") ||
                   spelling(s, r.head, "exit") || spelling(s, r.head, "test") ||
                   spelling(s, r.head, "[")) &&
@@ -2390,7 +2397,10 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       return SHELL_DEP_EUNMODELED;
   }
   for (unsigned i = 0; i < r->count; ++i) {
-    if (r->words[i].role == ACT_RESULT) {
+    if (r->words[i].role == ACT_COUNT) {
+      if (!p->results || op.kind != ACT_TEST || (!function && !p->positionals))
+        return SHELL_DEP_EUNMODELED;
+    } else if (r->words[i].role == ACT_RESULT) {
       if (!p->results ||
           (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
            op.kind != ACT_RETURN_VALUE && op.kind != ACT_TERMINATE_VALUE &&

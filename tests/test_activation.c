@@ -12954,7 +12954,25 @@ static void quoted_exit_and_return_forward_actual_status(void) {
         r.status == 7);
 }
 
+static void arity_test_sees_each_shifted_root_and_function_count(void) {
+  const char *s = "f(){ [ \"$#\" -eq 1 ] && alpha \"$1\"; }; while test \"$#\" "
+                  "-gt 0; do f \"$1\"; shift; done; [ \"${#}\" = 0 ] && betaAB";
+  unsigned n = 107;
+  shell_source_span_t fields[] = {FIELD(107, 1), FIELD(108, 1)};
+  shell_act_args_t initial = {fields, 2};
+  shell_act_entry_t e = clean;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  e.extended_loops = e.saved_results = true;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK);
+  CHECK(seen.count == 3 && report.calls == 2 && report.iterations == 2 &&
+        !report.status);
+}
+
 int main(void) {
+  arity_test_sees_each_shifted_root_and_function_count();
   quoted_exit_and_return_forward_actual_status();
   immediate_status_test_is_not_a_saved_or_previous_guard();
   saved_predicates_preserve_numeric_string_and_error_results();

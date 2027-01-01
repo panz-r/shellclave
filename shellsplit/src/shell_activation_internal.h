@@ -14,7 +14,8 @@ typedef enum {
   ACT_ITERATOR,
   ACT_NAMED,
   ACT_CHOICE,
-  ACT_RESULT
+  ACT_RESULT,
+  ACT_COUNT
 } act_role_t;
 typedef struct {
   act_role_t role;
