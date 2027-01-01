@@ -36117,7 +36117,95 @@ static void counter_service_boundaries(void) {
   }
 }
 
+static void counter_header_projection(void) {
+  {
+    char bank[4096] = "for ((i=0;i<2;++i)); do :; done";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    st_policy_t *a = shape("hit *");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_counter_t q = {0};
+    rule.counter = &q;
+    f.pass_event = true;
+    f.key = 1;
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH);
+    sg_act_world_t left = {bank, n, &e, &rule};
+    sg_act_view_t view = {0};
+    {
+      char bank[4096] = "for ((i=1;i<3;++i)); do :; done";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      sg_act_world_t right = {bank, n, &e, &rule};
+      view.counter_steps = true;
+      CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_NO_MATCH);
+      view.counter_values = true;
+      CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_MATCH);
+      view.budget = 6;
+      CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_UNKNOWN);
+    }
+    st_policy_free(a);
+  }
+  {
+    char bank[4096] = "for ((i=0;i<0;++i)); do :; done";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    st_policy_t *a = shape("hit *");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_counter_t q = {0};
+    rule.counter = &q;
+    f.pass_event = true;
+    f.key = 1;
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH);
+    sg_act_world_t left = {bank, n, &e, &rule};
+    sg_act_view_t view = {0};
+    {
+      char bank[4096] = ":";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      sg_act_world_t right = {bank, n, &e, &rule};
+      view.counter_steps = true;
+      CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_MATCH);
+      rule.counter = NULL;
+      CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_UNKNOWN);
+    }
+    st_policy_free(a);
+  }
+}
+
 int main(void) {
+  counter_header_projection();
   counter_service_boundaries();
   counter_sparse_sweep();
   counter_input_sweep();

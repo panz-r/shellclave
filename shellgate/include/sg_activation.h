@@ -2820,6 +2820,9 @@ typedef struct {
    * compare the count of live protected keys. cleanup_keys also
    * compares the sorted keys and protected masks, not row indices. */
   bool cleanup_steps, cleanup_keys;
+  /* Header control schedule (phase and guard decision) and optional
+   * measured post-phase values, including the final failed condition. */
+  bool counter_steps, counter_values;
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;

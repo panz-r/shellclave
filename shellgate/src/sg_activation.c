@@ -986,6 +986,22 @@ counter_event(void *opaque, const shell_act_iteration_t *v,
       counter_note(a, v, ordinal, v->pass + (value->value != 0),
                    SG_ACT_COUNTER_SPARSE);
   }
+  if (a->trace &&
+      (a->trace->view->counter_steps || a->trace->view->counter_values)) {
+    unsigned char stamp[] = {(unsigned char)phase,
+                             phase == SHELL_ARITH_FOR_CONDITION &&
+                                 value->value};
+    shell_dep_error_t err = sg_trace_put(a->trace, 71, stamp, sizeof stamp);
+    if (err)
+      return err;
+    if (a->trace->view->counter_values) {
+      if (!v->measured)
+        return SHELL_DEP_EUNMODELED;
+      err = sg_trace_put(a->trace, 72, &v->index, sizeof v->index);
+      if (err)
+        return err;
+    }
+  }
   if (phase != SHELL_ARITH_FOR_CONDITION || !value->value)
     return SHELL_DEP_OK;
   if (!v->measured)
@@ -6856,6 +6872,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     return result;
   if (trace && (trace->view->cleanup_steps || trace->view->cleanup_keys) &&
       (!rule->exit_rule || !rule->exit_rule->protect))
+    return result;
+  if (trace && (trace->view->counter_steps || trace->view->counter_values) &&
+      (!rule->counter || entry->fixed_jobs))
     return result;
   if (trace && (trace->view->fill_shapes || trace->view->input_values) &&
       !rule->queue)
