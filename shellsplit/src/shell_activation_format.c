@@ -13,6 +13,28 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
   unsigned i = *at;
   if (++i == length)
     return SHELL_DEP_EUNMODELED;
+  if ((s[i] >= '0' && s[i] <= '7') || s[i] == 'x') {
+    unsigned radix = s[i] == 'x' ? 16 : 8, limit = radix == 16 ? 2 : 3;
+    unsigned j = i + (radix == 16), start = j, value = 0;
+    while (j < length && j - start < limit) {
+      unsigned char c = (unsigned char)s[j];
+      unsigned digit = c >= '0' && c <= '9'   ? c - '0'
+                       : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                       : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                              : 16;
+      if (digit >= radix)
+        break;
+      value = value * radix + digit;
+      ++j;
+    }
+    if (j == start)
+      return SHELL_DEP_EUNMODELED;
+    char byte = (char)(value & 255u);
+    if (!append(b, &byte, 1))
+      return SHELL_DEP_ETRUNC;
+    *at = j - 1;
+    return SHELL_DEP_OK;
+  }
   const char *names = "abefnrtv\\", *hit = strchr(names, s[i]);
   if (!hit)
     return SHELL_DEP_EUNMODELED;

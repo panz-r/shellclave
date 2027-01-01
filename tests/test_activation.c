@@ -18393,7 +18393,25 @@ static void format_escaping_is_not_a_field(void) {
   CHECK(b.length == 8 && !memcmp(b.bytes, "%\t1\n%\t2\n", 8) && (true));
 }
 
+static void format_bytes_keep_nul_boundaries(void) {
+  const char *s = "\\101\\0\\x42F";
+  shell_source_span_t fields[] = {FIELD(0, 11)};
+  shell_act_bytes_t b = {.length = 42};
+  CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 1}, &b) ==
+        SHELL_DEP_OK);
+  CHECK(b.length == 4 && !memcmp(b.bytes, "A\000BF", 4) && (true));
+  {
+    const char *s = "\\x";
+    shell_source_span_t fields[] = {FIELD(0, 2)};
+    shell_act_bytes_t b = {.length = 42};
+    CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 1}, &b) ==
+          SHELL_DEP_EUNMODELED);
+    CHECK(b.length == 42 && (true));
+  }
+}
+
 int main(void) {
+  format_bytes_keep_nul_boundaries();
   format_escaping_is_not_a_field();
   reuse_distinguishes_empty_from_missing();
   format_accepts_actual_bytes_only();
