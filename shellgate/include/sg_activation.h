@@ -192,6 +192,8 @@ typedef struct {
   size_t environment_count;
   const sg_act_data_output_t *outputs; /* Borrowed array, NULL if empty. */
   size_t output_count;
+  uint16_t bodies; /* File-content operands, subset of declared direct reads. */
+  uint64_t deny_body;
   uint64_t deny_argv;
 } sg_act_data_form_t;
 typedef struct sg_act_helper sg_act_helper_t;
@@ -680,6 +682,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_DATA_BODY,
   SG_ACT_DATA_OUTPUT,
   SG_ACT_DATA_OPEN,
   SG_ACT_DATA_ENV,

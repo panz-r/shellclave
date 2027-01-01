@@ -1488,6 +1488,20 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
     }
     /* Output sources. */
   }
+  if (spec->bodies && (!form->access || (spec->bodies & ~form->access->reads)))
+    return SHELL_DEP_EUNMODELED;
+  for (unsigned mask = spec->bodies; mask; mask &= mask - 1u) {
+    unsigned j = shell_ctz64(mask);
+    sg_act_path_t path;
+    uint64_t unused, classes;
+    if (!sg_act_path_resolve(r, j, a->rule->cwd, &path))
+      return SHELL_DEP_EUNMODELED;
+    shell_dep_error_t st = data_file(a, &path, &unused, &classes);
+    if (st != SHELL_DEP_OK)
+      return st;
+    data_note(a, r, SG_ACT_DATA_BODY, j + 1, r->args.fields[j],
+              classes & spec->deny_body);
+  }
   /* Selected sinks. */
   return SHELL_DEP_OK;
 }
