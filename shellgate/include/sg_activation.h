@@ -532,6 +532,9 @@ typedef struct {
   unsigned window;         /* Distinct read but unretired rows. */
   bool settle_before_read; /* Prior whole rows credited before the next read,
                               even EOF. */
+  bool journal; /* At successful exit require the entire selected transcript to
+                   equal the immutable queue. Requires stream.external. Byte
+                   equality is independent of delivery identity. */
 } sg_act_queue_t;
 typedef enum {
   SG_ACT_ROW_DELIVER,
@@ -1276,6 +1279,7 @@ typedef enum {
   SG_ACT_QUEUE_COLUMN,
   SG_ACT_QUEUE_LOG,
   SG_ACT_QUEUE_BYTES,
+  SG_ACT_QUEUE_JOURNAL,
   SG_ACT_QUEUE_SOURCE,
   SG_ACT_QUEUE_REOPEN,
   SG_ACT_QUEUE_DRAIN,

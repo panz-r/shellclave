@@ -158,6 +158,7 @@ typedef struct {
   const shell_act_args_t *inputs;
   bool has_field;
   uint64_t separators;
+  bool journal_diff;
   unsigned latest_read;
   struct {
     uint16_t owner, pass;
@@ -3174,6 +3175,11 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
       a->result.emitted != a->rule->stream->exact.length)
     note(a, SG_ACT_TRANSCRIPT, (shell_source_span_t){0},
          a->result.report.requests);
+  if (a->rule->queue && a->rule->queue->journal && !a->result.report.blocked &&
+      !a->result.report.status &&
+      (a->journal_diff || a->result.emitted != a->domain->input.length))
+    note(a, SG_ACT_QUEUE_JOURNAL, (shell_source_span_t){0},
+         a->result.report.requests);
   if (a->rule->queue && a->rule->queue->require_reads &&
       !a->result.report.blocked && a->result.finding == SG_ACT_CLEAR) {
     for (unsigned j = 0; j < a->domain->count; ++j) {
@@ -3470,6 +3476,12 @@ static void audit_print(void *opaque, const act_print_t *event) {
     }
   }
   uint64_t offset = a->result.emitted;
+  if (a->rule->queue && a->rule->queue->journal && bytes->length) {
+    shell_record_bytes_t input = a->domain->input;
+    if (offset > input.length || bytes->length > input.length - offset ||
+        memcmp(input.data + offset, bytes->bytes, bytes->length))
+      a->journal_diff = true;
+  }
   a->result.emitted += bytes->length;
   if (q->limit_bytes && a->result.emitted > q->max_bytes)
     note(a, SG_ACT_STREAM_LIMIT, event->site, event->ordinal);
@@ -3744,6 +3756,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
   return SHELL_DEP_OK;
 }
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->queue && rule->queue->journal &&
+      (!rule->stream || !rule->stream->external))
+    return true;
   if (rule->stream && rule->stream->required_columns) {
     unsigned n = rule->stream->columns;
     if (!n || n > 64 || (n < 64 && (rule->stream->required_columns >> n)))
